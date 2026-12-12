@@ -44,11 +44,11 @@ const (
 	EnvMaxTokens = "MIDNIGHT_AGENT_MAX_TOKENS" // not-a-failure-code
 
 	// DefaultChatModel is the model used for the in-product agent chat
-	// surface. Pinned by ADR-0023.
+	// surface. Recorded in ADR-0023 (amended 2026-12-11).
 	DefaultChatModel anthropic.Model = "claude-opus-5"
 
 	// DefaultDiagnosisModel is the model used for the auto-diagnosis
-	// worker (a concurrent track). Pinned by ADR-0023.
+	// worker (a concurrent track). Recorded in ADR-0023 (amended 2026-12-11).
 	DefaultDiagnosisModel anthropic.Model = "claude-opus-5"
 )
 
@@ -241,7 +241,7 @@ type caller struct {
 	defaultMaxTok   int
 	metrics         agent.MetricsEmitter
 	logger          *log.Logger
-	pricing         map[string]modelPrice
+	pricing         agent.PriceTable
 }
 
 // Send drives the tool loop end-to-end and returns the aggregated result.
@@ -494,6 +494,12 @@ func (c *caller) prepareLoop(ctx context.Context, req agent.CallRequest, from en
 		System:    systemBlocks,
 		Tools:     toolParams,
 		Messages:  agentMessagesToSDK(req.Conversation),
+		// Automatic caching moves a breakpoint to the end of the
+		// conversation on every request, so each tool-loop iteration
+		// (and the next chat turn) reads the history so far from cache
+		// instead of re-billing it in full. This is the fourth and last
+		// breakpoint: two on the system blocks, one on the tools.
+		CacheControl: anthropic.CacheControlEphemeralParam{TTL: anthropic.CacheControlEphemeralTTLTTL5m},
 	}
 	c.applyModelControls(&params, req, model)
 
@@ -560,21 +566,42 @@ func (c *caller) applyModelControls(params *anthropic.MessageNewParams, req agen
 			OfAdaptive: &anthropic.ThinkingConfigAdaptiveParam{},
 		}
 	case thinking == agent.ThinkingOff:
-		// Disabling thinking is rejected at the top two effort levels on
-		// some models; step effort down rather than fail the call.
-		if thinkingOffRejectsHighEffort(model) &&
-			(effort == agent.EffortXHigh || effort == agent.EffortMax) {
-			effort = agent.EffortHigh
-		}
-		params.Thinking = anthropic.ThinkingConfigParamUnion{
-			OfDisabled: &anthropic.ThinkingConfigDisabledParam{},
-		}
+		applyThinkingOff(params, model, &effort)
 	}
 
 	if effort != agent.EffortDefault {
 		params.OutputConfig = anthropic.OutputConfigParam{
 			Effort: anthropic.OutputConfigEffort(effort),
 		}
+	}
+}
+
+// applyThinkingOff turns extended thinking off in whatever form model
+// accepts, adjusting effort where the off switch constrains it, so that
+// MIDNIGHT_AGENT_THINKING=off never turns into a 400 on every call.
+func applyThinkingOff(params *anthropic.MessageNewParams, model string, effort *agent.Effort) {
+	clampToHigh := func() {
+		if *effort == agent.EffortXHigh || *effort == agent.EffortMax {
+			*effort = agent.EffortHigh
+		}
+	}
+	switch thinkingOffStyleFor(model) {
+	case offDisabled:
+		params.Thinking = anthropic.ThinkingConfigParamUnion{OfDisabled: &anthropic.ThinkingConfigDisabledParam{}}
+	case offDisabledUpToHigh:
+		clampToHigh()
+		params.Thinking = anthropic.ThinkingConfigParamUnion{OfDisabled: &anthropic.ThinkingConfigDisabledParam{}}
+	case offBetweenTools:
+		clampToHigh()
+		// The pinned SDK predates `between_tools`; override the type
+		// field of the disabled shape, which takes no other fields.
+		off := anthropic.ThinkingConfigDisabledParam{}
+		off.SetExtraFields(map[string]any{"type": "between_tools"})
+		params.Thinking = anthropic.ThinkingConfigParamUnion{OfDisabled: &off}
+	case offUnsupported:
+		// Thinking is always on here; the closest honest equivalent is
+		// the lowest effort, which minimises thinking spend.
+		*effort = agent.EffortLow
 	}
 }
 
@@ -781,30 +808,32 @@ func safeSend(out chan<- agent.StreamEvent, ev agent.StreamEvent) {
 
 // Pricing & telemetry ========================================================
 
-// modelPrice is the per-million-token rate used to estimate cost.
-// Numbers are rough public-list-price approximations; the emitter is the
-// authoritative source for production accounting.
-type modelPrice struct {
-	InputPer1M      float64
-	OutputPer1M     float64
-	CacheWritePer1M float64
-	CacheReadPer1M  float64
-}
-
-func defaultPricing() map[string]modelPrice {
-	// Public first-party list prices (per million tokens). Cache writes are
-	// 1.25x input and cache reads 0.1x input on every model here.
-	return map[string]modelPrice{
-		"claude-fable-5-1":  {InputPer1M: 10, OutputPer1M: 50, CacheWritePer1M: 12.5, CacheReadPer1M: 1.00},
+// defaultPricing returns Anthropic first-party list prices per million
+// tokens. Cache writes are the 5-minute rate (1.25x input); cache reads
+// differ by model (0.025x on Fable 5.1+, 0.05x on Opus 5.5 and Sonnet
+// 5.5, 0.1x elsewhere). A model missing here is charged
+// [agent.UnknownModelPrice] so the dollar budgets still apply.
+func defaultPricing() agent.PriceTable {
+	haiku55Long := &agent.ModelPrice{InputPer1M: 0.50, OutputPer1M: 2.50, CacheWritePer1M: 0.625, CacheReadPer1M: 0.05}
+	return agent.PriceTable{
+		"claude-fable-5-2":  {InputPer1M: 8, OutputPer1M: 40, CacheWritePer1M: 10, CacheReadPer1M: 0.20},
+		"claude-mythos-5-2": {InputPer1M: 8, OutputPer1M: 40, CacheWritePer1M: 10, CacheReadPer1M: 0.20},
+		"claude-fable-5-1":  {InputPer1M: 10, OutputPer1M: 50, CacheWritePer1M: 12.5, CacheReadPer1M: 0.25},
+		"claude-mythos-5-1": {InputPer1M: 10, OutputPer1M: 50, CacheWritePer1M: 12.5, CacheReadPer1M: 0.25},
 		"claude-fable-5":    {InputPer1M: 10, OutputPer1M: 50, CacheWritePer1M: 12.5, CacheReadPer1M: 1.00},
+		"claude-mythos-5":   {InputPer1M: 10, OutputPer1M: 50, CacheWritePer1M: 12.5, CacheReadPer1M: 1.00},
+		"claude-opus-5-5":   {InputPer1M: 4, OutputPer1M: 20, CacheWritePer1M: 5, CacheReadPer1M: 0.20},
 		"claude-opus-5":     {InputPer1M: 5, OutputPer1M: 25, CacheWritePer1M: 6.25, CacheReadPer1M: 0.50},
 		"claude-opus-4-8":   {InputPer1M: 5, OutputPer1M: 25, CacheWritePer1M: 6.25, CacheReadPer1M: 0.50},
 		"claude-opus-4-7":   {InputPer1M: 5, OutputPer1M: 25, CacheWritePer1M: 6.25, CacheReadPer1M: 0.50},
 		"claude-opus-4-6":   {InputPer1M: 5, OutputPer1M: 25, CacheWritePer1M: 6.25, CacheReadPer1M: 0.50},
+		"claude-sonnet-5-5": {InputPer1M: 2, OutputPer1M: 10, CacheWritePer1M: 2.50, CacheReadPer1M: 0.10},
 		"claude-sonnet-5":   {InputPer1M: 2, OutputPer1M: 10, CacheWritePer1M: 2.50, CacheReadPer1M: 0.20},
 		"claude-sonnet-4-6": {InputPer1M: 3, OutputPer1M: 15, CacheWritePer1M: 3.75, CacheReadPer1M: 0.30},
 		"claude-sonnet-4-5": {InputPer1M: 3, OutputPer1M: 15, CacheWritePer1M: 3.75, CacheReadPer1M: 0.30},
-		"claude-haiku-4-5":  {InputPer1M: 1, OutputPer1M: 5, CacheWritePer1M: 1.25, CacheReadPer1M: 0.10},
+		"claude-haiku-5-5": {InputPer1M: 0.10, OutputPer1M: 0.50, CacheWritePer1M: 0.125, CacheReadPer1M: 0.01,
+			LongPromptThreshold: 100_000, Long: haiku55Long},
+		"claude-haiku-4-5": {InputPer1M: 1, OutputPer1M: 5, CacheWritePer1M: 1.25, CacheReadPer1M: 0.10},
 	}
 }
 
@@ -818,14 +847,11 @@ func (c *caller) accumulateUsage(agg *agent.Usage, msg *anthropic.Message) {
 	agg.CacheReadTokens += msg.Usage.CacheReadInputTokens
 	agg.IterationCount++
 
-	price, ok := c.pricing[string(msg.Model)]
-	if !ok {
-		return
-	}
-	agg.CostUSDEstimated += float64(msg.Usage.InputTokens)/1_000_000*price.InputPer1M +
-		float64(msg.Usage.OutputTokens)/1_000_000*price.OutputPer1M +
-		float64(msg.Usage.CacheCreationInputTokens)/1_000_000*price.CacheWritePer1M +
-		float64(msg.Usage.CacheReadInputTokens)/1_000_000*price.CacheReadPer1M
+	price := c.pricing.PriceOrFallback(string(msg.Model), func(model string) {
+		c.logger.Printf("agent: no list price for model %q; estimating cost at the conservative fallback rate so budgets still apply", model)
+	})
+	agg.CostUSDEstimated += price.Cost(msg.Usage.InputTokens, msg.Usage.OutputTokens,
+		msg.Usage.CacheCreationInputTokens, msg.Usage.CacheReadInputTokens)
 }
 
 func (c *caller) emitUsage(ctx context.Context, u *agent.Usage) {

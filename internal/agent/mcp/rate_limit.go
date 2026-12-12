@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// DefaultRateLimitPerMinute is the per-session tool-call cap when the
+// DefaultRateLimitPerMinute is the per-credential tool-call cap when the
 // caller doesn't supply one. Operators can override via the
 // MIDNIGHT_MCP_RATE_LIMIT_PER_MINUTE env var.
 const DefaultRateLimitPerMinute = 60
@@ -17,7 +17,8 @@ const DefaultRateLimitPerMinute = 60
 // EnvRateLimitPerMinute names the operator override.
 const EnvRateLimitPerMinute = "MIDNIGHT_MCP_RATE_LIMIT_PER_MINUTE"
 
-// rateLimiter is a simple per-session token bucket. The bucket holds
+// rateLimiter is a simple token bucket per key (the caller's credential
+// digest; see principalKey). The bucket holds
 // `capacity` tokens and refills `capacity` tokens every minute; one
 // tools/call consumes one token. Lower-level operations (tools/list,
 // resources/list, the manifest) do NOT consume tokens — only the
@@ -50,17 +51,17 @@ func newRateLimiter(capacity int, now func() time.Time) *rateLimiter {
 	}
 }
 
-// allow consumes a token for sessionID and returns true when the call
+// allow consumes a token for key and returns true when the call
 // is permitted. The second return is the number of remaining tokens
 // (useful for diagnostic logging).
-func (r *rateLimiter) allow(sessionID string) (bool, int) {
+func (r *rateLimiter) allow(key string) (bool, int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	b, ok := r.buckets[sessionID]
+	b, ok := r.buckets[key]
 	now := r.now()
 	if !ok || !now.Before(b.resetAfter) {
 		b = &bucket{remaining: r.capacity, resetAfter: now.Add(time.Minute)}
-		r.buckets[sessionID] = b
+		r.buckets[key] = b
 	}
 	if b.remaining <= 0 {
 		return false, 0

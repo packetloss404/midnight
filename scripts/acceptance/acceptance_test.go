@@ -28,7 +28,13 @@ import (
 // GitHub App, real DNS, or ACME and must never be presented as live acceptance.
 func privateTempDir(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
+	// The private-directory checks reject symlinked ancestors, and the
+	// default temp root is behind one on macOS (/var -> /private/var).
+	// Resolve it so the tests run on a stock TMPDIR.
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
 	}

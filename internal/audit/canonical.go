@@ -16,8 +16,9 @@ import (
 // produced by:
 //
 //   - sorting object keys lexicographically (RFC 8785 / JCS subset),
-//   - encoding strings with the standard json.Encoder semantics with
-//     html escaping disabled,
+//   - encoding strings with json.Marshal semantics, which HTML-escape
+//     <, > and & as \u003c, \u003e and \u0026 (existing chains were
+//     hashed this way, so the escaping must not change),
 //   - timestamps as RFC 3339 nano (UTC),
 //   - nil/empty maps as null (omitted from output entirely if empty so
 //     the canonical form is stable across "field absent" vs "field set
@@ -74,7 +75,8 @@ func normalizeMap(m map[string]any) map[string]any {
 // canonicalEncode renders a value into deterministic JSON bytes. Maps
 // have their keys sorted lexicographically (UTF-8 byte order, which
 // equals codepoint order for ASCII keys); slices preserve insertion
-// order; numbers use json.Encoder default; html escape is disabled.
+// order; numbers use json.Encoder default; strings are HTML-escaped as
+// json.Marshal does (see CanonicalRow).
 func canonicalEncode(value any) ([]byte, error) {
 	var buf bytes.Buffer
 	if err := writeCanonical(&buf, value); err != nil {

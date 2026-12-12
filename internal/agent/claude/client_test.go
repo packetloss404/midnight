@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/anthropics/anthropic-sdk-go"
 
 	"github.com/midnight/midnight/internal/agent"
 	"github.com/midnight/midnight/internal/agent/tools"
@@ -1034,5 +1037,119 @@ func TestStreamKeepsCacheControlBreakpoints(t *testing.T) {
 
 func drain(out <-chan agent.StreamEvent) {
 	for range out {
+	}
+}
+
+// TestCurrentModelsArePriced guards the dollar budgets: every model the
+// agent can be pointed at must produce a non-zero cost estimate.
+func TestCurrentModelsArePriced(t *testing.T) {
+	table := defaultPricing()
+	for _, model := range []string{
+		DefaultChatModel, DefaultDiagnosisModel,
+		"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+		"claude-fable-5-2", "claude-mythos-5-2", "claude-fable-5-1",
+	} {
+		p, ok := table.Lookup(model)
+		if !ok {
+			t.Errorf("%s has no list price", model)
+			continue
+		}
+		if p.Cost(1_000_000, 1_000_000, 0, 0) <= 0 {
+			t.Errorf("%s prices to zero", model)
+		}
+	}
+	if got := table["claude-opus-5-5"].Cost(1_000_000, 1_000_000, 0, 0); got != 24 {
+		t.Errorf("opus-5-5 1M in + 1M out = $%v, want $24", got)
+	}
+}
+
+func TestUnknownModelStillAccruesCost(t *testing.T) {
+	c := &caller{pricing: defaultPricing(), logger: log.New(io.Discard, "", 0)}
+	var u agent.Usage
+	msg := &anthropic.Message{Model: "claude-unreleased-9"}
+	msg.Usage.InputTokens = 1000
+	msg.Usage.OutputTokens = 1000
+	c.accumulateUsage(&u, msg)
+	if u.CostUSDEstimated <= 0 {
+		t.Fatalf("unknown model cost = %v, want conservative non-zero estimate", u.CostUSDEstimated)
+	}
+}
+
+// TestThinkingOffNeverSendsARejectedShape pins MIDNIGHT_AGENT_THINKING=off
+// to a request each model accepts. Sending {type:"disabled"} to Opus 5.5,
+// Sonnet 5.5 or Fable is a 400 on every call.
+func TestThinkingOffNeverSendsARejectedShape(t *testing.T) {
+	cases := []struct {
+		model        string
+		thinkingType string // "" = thinking omitted
+		effort       string
+	}{
+		{"claude-opus-5", "disabled", "high"},
+		{"claude-opus-5-20260301", "disabled", "high"},
+		{"claude-opus-5-5", "", "low"},
+		{"claude-opus-5-7", "", "low"},
+		{"claude-sonnet-5", "disabled", "max"},
+		{"claude-sonnet-5-5", "between_tools", "high"},
+		{"claude-haiku-5-5", "disabled", "high"},
+		{"claude-fable-5-2", "", "low"},
+		{"claude-mythos-5-1", "", "low"},
+		{"claude-opus-4-8", "disabled", "max"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.model, func(t *testing.T) {
+			tp := &fakeTransport{Responses: [][]byte{streamTextResponse("m1", "ok")}}
+			c := newTestCaller(t, tp)
+			out := make(chan agent.StreamEvent, 16)
+			if err := c.Stream(context.Background(), agent.CallRequest{
+				Conversation: []agent.Message{agent.TextMessage(agent.RoleUser, "hi")},
+				Model:        tc.model,
+				Thinking:     agent.ThinkingOff,
+				Effort:       agent.EffortMax,
+				Env:          defaultEnv(),
+			}, out); err != nil {
+				t.Fatalf("Stream: %v", err)
+			}
+			drain(out)
+			req := tp.Requests[0]
+			thinking, has := req["thinking"].(map[string]any)
+			switch {
+			case tc.thinkingType == "" && has:
+				t.Errorf("thinking = %v, want omitted", thinking)
+			case tc.thinkingType != "" && (!has || thinking["type"] != tc.thinkingType):
+				t.Errorf("thinking = %v, want type=%s", req["thinking"], tc.thinkingType)
+			case tc.thinkingType == "between_tools" && len(thinking) != 1:
+				t.Errorf("between_tools takes no other field, got %v", thinking)
+			}
+			oc, _ := req["output_config"].(map[string]any)
+			if oc == nil || oc["effort"] != tc.effort {
+				t.Errorf("output_config = %v, want effort=%s", req["output_config"], tc.effort)
+			}
+		})
+	}
+}
+
+// TestRequestCachesConversation checks the conversation itself is in the
+// cached prefix, and that the request stays within the API's limit of
+// four cache breakpoints.
+func TestRequestCachesConversation(t *testing.T) {
+	tp := &fakeTransport{Responses: [][]byte{textResponse("m1", "ok")}}
+	c := newTestCaller(t, tp)
+	if _, err := c.Send(context.Background(), agent.CallRequest{
+		Conversation:   []agent.Message{agent.TextMessage(agent.RoleUser, "hi")},
+		SystemPreamble: "operator context",
+		Env:            defaultEnv(),
+	}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	body := tp.RawRequests[0]
+	var req map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(body), &req); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := req["cache_control"]; !ok {
+		t.Fatal("request has no top-level cache_control; the tool loop re-bills history uncached")
+	}
+	if n := strings.Count(body, `"cache_control"`); n > 4 {
+		t.Fatalf("request carries %d cache breakpoints; the API allows 4", n)
 	}
 }

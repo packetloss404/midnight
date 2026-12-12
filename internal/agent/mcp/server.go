@@ -56,7 +56,8 @@ type Options struct {
 	// must present. An empty value disables auth (matches the rest
 	// of the API surface during local dev).
 	APIBearerToken string
-	// RateLimitPerMinute is the per-session tools/call cap. <=0
+	// RateLimitPerMinute is the tools/call cap per credential (all
+	// sessions opened with the same bearer token share it). <=0
 	// falls back to MIDNIGHT_MCP_RATE_LIMIT_PER_MINUTE or
 	// DefaultRateLimitPerMinute.
 	RateLimitPerMinute int
@@ -97,7 +98,7 @@ func NewServer(opts Options) http.Handler {
 		opts:      opts,
 		registry:  opts.Registry,
 		limiter:   newRateLimiter(opts.RateLimitPerMinute, now),
-		sessions:  newSessionStore(),
+		sessions:  newSessionStore(now),
 		prompts:   newPromptCatalog(),
 		resources: opts.Resources,
 		now:       now,
@@ -125,28 +126,45 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Method gate. GET requests are reserved for SSE resumption
-	// per the streamable-HTTP spec; v1 doesn't implement it.
+	// per the streamable-HTTP spec; v1 doesn't implement it. DELETE
+	// is the client explicitly ending its session.
 	if r.Method == http.MethodGet {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
+	sid := r.Header.Get("Mcp-Session-Id")
+	if r.Method == http.MethodDelete {
+		if sid != "" {
+			s.sessions.drop(sid)
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
+		w.Header().Set("Allow", "POST, DELETE")
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
 
-	// Resolve / create session.
-	sid := r.Header.Get("Mcp-Session-Id")
+	// Resolve / create session. An unknown or expired session id is a
+	// 404 per the streamable-HTTP spec, which tells the client to
+	// start over with initialize rather than silently getting a fresh,
+	// uninitialized session.
 	var sess *session
 	if sid != "" {
 		sess = s.sessions.get(sid)
+		if sess == nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "unknown or expired Mcp-Session-Id; re-initialize"})
+			return
+		}
+	} else {
+		sess = s.sessions.create(principalKey(auth.Token))
+		if auth.AllowMutations {
+			sess.grantMutations()
+		}
 	}
-	if sess == nil {
-		sess = s.sessions.create()
-		sess.AllowMutations = auth.AllowMutations
-	}
-	sess.ProjectAccessToken = auth.ProjectAccessToken
 	w.Header().Set("Mcp-Session-Id", sess.ID)
 
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20)) // 1 MiB cap
@@ -251,12 +269,12 @@ func (s *Server) dispatchMethod(ctx context.Context, sess *session, method strin
 	case "ping":
 		return map[string]any{}, nil
 	case "tools/list":
-		if !sess.Initialized {
+		if !sess.Initialized() {
 			return nil, &rpcError{Code: rpcErrInvalidRequest, Message: "session not initialized"}
 		}
-		return map[string]any{"tools": listTools(s.registry, sess.AllowMutations)}, nil
+		return map[string]any{"tools": listTools(s.registry, sess.AllowMutations())}, nil
 	case "tools/call":
-		if !sess.Initialized {
+		if !sess.Initialized() {
 			return nil, &rpcError{Code: rpcErrInvalidRequest, Message: "session not initialized"}
 		}
 		return s.handleToolsCall(ctx, sess, params)
@@ -306,9 +324,9 @@ func (s *Server) handleInitialize(sess *session, params json.RawMessage) (any, *
 	// caller chooses to use it. The header path is the documented
 	// default.
 	if p.Meta.AllowMutations {
-		sess.AllowMutations = true
+		sess.grantMutations()
 	}
-	sess.Initialized = true
+	sess.markInitialized()
 
 	caps := map[string]any{
 		"tools":   map[string]any{"listChanged": false},
@@ -342,15 +360,18 @@ func (s *Server) handleToolsCall(ctx context.Context, sess *session, params json
 	if p.Name == "" {
 		return nil, &rpcError{Code: rpcErrInvalidParams, Message: "tools/call: name is required"}
 	}
-	if ok, _ := s.limiter.allow(sess.ID); !ok {
+	// The bucket is keyed by credential, not session: a client can mint
+	// a fresh session on every request, so a per-session bucket would
+	// not limit anything.
+	if ok, _ := s.limiter.allow(sess.principal); !ok {
 		return nil, &rpcError{
 			Code:    rpcErrRateLimited,
-			Message: "rate limit exceeded for this session",
+			Message: "rate limit exceeded for this credential",
 			Data:    map[string]any{"limit_per_minute": s.limiter.capacityFor()},
 		}
 	}
 	env := s.opts.Env
-	env.AllowMutations = sess.AllowMutations
+	env.AllowMutations = sess.AllowMutations()
 	if s.opts.Audit != nil {
 		env.Audit = s.opts.Audit
 	}

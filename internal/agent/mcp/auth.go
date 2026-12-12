@@ -3,10 +3,13 @@
 package mcp
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/rs/xid"
 
@@ -20,43 +23,120 @@ import (
 //
 // AllowMutations is set from the X-Midnight-Allow-Mutations header on
 // `initialize` (or from initialize.params._meta.allow_mutations) and
-// applies for the lifetime of the connection.
+// applies for the lifetime of the connection. Requests on one session
+// can run concurrently, so the mutable fields are guarded by mu.
 type session struct {
-	ID                 string
-	ProjectAccessToken string
-	AllowMutations     bool
-	// Initialized flips to true after `initialize` succeeds. tools/call
+	ID string
+	// principal is the rate-limit key of the credential that created
+	// the session. Immutable after creation.
+	principal string
+
+	mu             sync.Mutex
+	allowMutations bool
+	// initialized flips to true after `initialize` succeeds. tools/call
 	// and other surface methods refuse to run before initialize.
-	Initialized bool
+	initialized bool
+
+	// lastSeen is guarded by the owning sessionStore's mutex.
+	lastSeen time.Time
 }
+
+func (s *session) AllowMutations() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.allowMutations
+}
+
+func (s *session) grantMutations() {
+	s.mu.Lock()
+	s.allowMutations = true
+	s.mu.Unlock()
+}
+
+func (s *session) Initialized() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.initialized
+}
+
+func (s *session) markInitialized() {
+	s.mu.Lock()
+	s.initialized = true
+	s.mu.Unlock()
+}
+
+// Session store bounds. Every request without an Mcp-Session-Id mints a
+// session, so the store must not grow with request count.
+const (
+	DefaultMaxSessions    = 1024
+	DefaultSessionIdleTTL = 30 * time.Minute
+)
 
 // sessionStore caches per-connection sessions. The MCP wire keys
 // sessions by the Mcp-Session-Id response header (echoed by the
 // client on subsequent requests); we use a fresh xid per inbound
-// request that has no session id.
+// request that has no session id. Sessions idle longer than idleTTL
+// expire, and when the store is full the least recently used session
+// is evicted.
 type sessionStore struct {
-	mu       sync.RWMutex
+	mu       sync.Mutex
 	sessions map[string]*session
+	max      int
+	idleTTL  time.Duration
+	now      func() time.Time
 }
 
-func newSessionStore() *sessionStore {
-	return &sessionStore{sessions: map[string]*session{}}
+func newSessionStore(now func() time.Time) *sessionStore {
+	if now == nil {
+		now = time.Now
+	}
+	return &sessionStore{
+		sessions: map[string]*session{},
+		max:      DefaultMaxSessions,
+		idleTTL:  DefaultSessionIdleTTL,
+		now:      now,
+	}
 }
 
-// get returns the session for id, or nil when unknown.
+// get returns the session for id, or nil when unknown or expired.
 func (s *sessionStore) get(id string) *session {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.sessions[id]
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess := s.sessions[id]
+	if sess == nil {
+		return nil
+	}
+	now := s.now()
+	if now.Sub(sess.lastSeen) > s.idleTTL {
+		delete(s.sessions, id)
+		return nil
+	}
+	sess.lastSeen = now
+	return sess
 }
 
-// create installs a new session and returns it.
-func (s *sessionStore) create() *session {
-	id := xid.New().String()
-	sess := &session{ID: id}
+// create installs a new session for principal and returns it, evicting
+// expired sessions and, if still full, the least recently used one.
+func (s *sessionStore) create(principal string) *session {
 	s.mu.Lock()
-	s.sessions[id] = sess
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	now := s.now()
+	for id, sess := range s.sessions {
+		if now.Sub(sess.lastSeen) > s.idleTTL {
+			delete(s.sessions, id)
+		}
+	}
+	for len(s.sessions) >= s.max {
+		var oldest *session
+		for _, sess := range s.sessions {
+			if oldest == nil || sess.lastSeen.Before(oldest.lastSeen) {
+				oldest = sess
+			}
+		}
+		delete(s.sessions, oldest.ID)
+	}
+	sess := &session{ID: xid.New().String(), principal: principal, lastSeen: now}
+	s.sessions[sess.ID] = sess
 	return sess
 }
 
@@ -65,6 +145,22 @@ func (s *sessionStore) drop(id string) {
 	s.mu.Lock()
 	delete(s.sessions, id)
 	s.mu.Unlock()
+}
+
+func (s *sessionStore) len() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.sessions)
+}
+
+// principalKey derives the rate-limit key for a request's credential.
+// The token itself is never stored; only a digest of it.
+func principalKey(token string) string {
+	if token == "" {
+		return "anonymous"
+	}
+	sum := sha256.Sum256([]byte(token))
+	return "bearer:" + hex.EncodeToString(sum[:8])
 }
 
 // authResult is the parsed Authorization headers off one request.

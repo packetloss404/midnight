@@ -107,3 +107,16 @@ func TestRowHashRecompute(t *testing.T) {
 		prev = h
 	}
 }
+
+// TestCanonicalStringsAreHTMLEscaped pins the string encoding existing
+// hash chains were built with. Turning HTML escaping off would make
+// every stored row containing <, > or & fail verification.
+func TestCanonicalStringsAreHTMLEscaped(t *testing.T) {
+	got, err := canonicalEncode("<a&b>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `"\u003ca\u0026b\u003e"`; string(got) != want {
+		t.Fatalf("canonicalEncode = %s, want %s", got, want)
+	}
+}

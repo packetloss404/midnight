@@ -66,7 +66,8 @@ The runner renders these into a single user message via
 
 ### Model + cost story
 
-- Model: `claude-opus-4-7`, overridable via
+- Model: `claude-opus-5` (originally `claude-opus-4-7`; see the
+  2026-12-11 amendment in ADR-0023), overridable via
   `MIDNIGHT_AGENT_DIAGNOSIS_MODEL`. Opus is the right floor here — the
   diagnosis is a one-shot inference, and the difference between Sonnet
   and Opus on synthesis tasks against truncated logs is material.

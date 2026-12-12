@@ -145,3 +145,24 @@ func TestSendToolLoop(t *testing.T) {
 		t.Fatalf("Messages len = %d, want assistant tool_use, user tool_result, assistant text", len(res.Messages))
 	}
 }
+
+func TestAccumulateUsagePricesOpenAIModels(t *testing.T) {
+	c := &caller{}
+	var u agent.Usage
+	resp := responseObject{Model: "gpt-5.1-2025-11-13"}
+	resp.Usage.InputTokens = 1_000_000
+	resp.Usage.InputTokensDetails.CachedTokens = 400_000
+	resp.Usage.OutputTokens = 100_000
+	c.accumulateUsage(&u, resp)
+	// 600k uncached * $1.25 + 400k cached * $0.125 + 100k out * $10
+	want := 0.75 + 0.05 + 1.0
+	if diff := u.CostUSDEstimated - want; diff > 1e-9 || diff < -1e-9 {
+		t.Fatalf("cost = %v, want %v", u.CostUSDEstimated, want)
+	}
+
+	var unknown agent.Usage
+	c.accumulateUsage(&unknown, responseObject{Model: "gpt-test", Usage: responseUsage{InputTokens: 10, OutputTokens: 10}})
+	if unknown.CostUSDEstimated <= 0 {
+		t.Fatal("unpriced OpenAI model must still accrue a conservative cost")
+	}
+}

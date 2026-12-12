@@ -80,13 +80,20 @@ returns:
 
 ## Rate limits
 
-Each MCP session may issue up to 60 `tools/call` requests per minute
-by default. Discovery calls (`tools/list`, `resources/list`,
+Each credential (bearer token) may issue up to 60 `tools/call`
+requests per minute by default, shared across every session opened
+with it; opening a new session does not reset the budget. Discovery calls (`tools/list`, `resources/list`,
 `prompts/list`, the manifest) do not consume the budget.
 
 Override via the `MIDNIGHT_MCP_RATE_LIMIT_PER_MINUTE` environment
 variable when starting the Midnight host. Exceeding the cap returns
 JSON-RPC error code `-32029`.
+
+Sessions expire after 30 minutes idle, and the server keeps at most
+1024 at once (the least recently used is evicted). A request carrying
+an unknown or expired `Mcp-Session-Id` gets HTTP 404; the client should
+send `initialize` again without the header. `DELETE` with the header
+ends a session.
 
 ## Project scoping
 

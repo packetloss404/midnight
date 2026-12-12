@@ -30,8 +30,17 @@ and auto-diagnosis worker each live in their own ADR.
 
 | Surface | Default model | Override env var |
 |---|---|---|
-| Chat | `claude-sonnet-4-6` | `MIDNIGHT_AGENT_CHAT_MODEL` |
-| Diagnosis | `claude-opus-4-7` | `MIDNIGHT_AGENT_DIAGNOSIS_MODEL` |
+| Chat | `claude-opus-5` | `MIDNIGHT_AGENT_CHAT_MODEL` |
+| Diagnosis | `claude-opus-5` | `MIDNIGHT_AGENT_DIAGNOSIS_MODEL` |
+
+> **Amended 2026-12-11.** This ADR originally pinned chat to
+> `claude-sonnet-4-6` and diagnosis to `claude-opus-4-7`. Both defaults
+> have since moved to `claude-opus-5` in
+> `internal/agent/claude/client.go`; the table above records the current
+> defaults, and the rationale below describes the original choice.
+> Moving to `claude-opus-5-5` additionally requires persisting thinking
+> blocks across turns (they are currently dropped from stored history)
+> and re-tuning effort, whose default there is `medium`.
 
 Sonnet 4.6 is fast, cheap, and competent at tool-driven workflows — the
 dominant chat shape. Opus 4.7 is the heavier model for the (lower-volume,

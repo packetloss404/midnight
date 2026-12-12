@@ -102,12 +102,17 @@ Each connection is identified by a sortable id (we use `rs/xid` —
 12-byte, monotonically increasing, base32). MCP clients send the id
 back on every subsequent request in the `Mcp-Session-Id` header; the
 server echoes the id on the response so clients picking up a fresh
-session can capture it. Sessions die when the in-memory map is GC'd
-(process restart); v1 has no Postgres-backed session store.
+session can capture it. Sessions live in memory only (v1 has no
+Postgres-backed session store): they expire after 30 minutes idle, the
+map holds at most 1024 (least recently used evicted first), an unknown
+or expired id gets HTTP 404 so the client re-initializes, and `DELETE`
+ends a session.
 
 ### Rate limit
 
-A simple per-session token bucket: `capacity` tokens, refilled to
+A simple token bucket per credential (a digest of the bearer token),
+shared by every session opened with it: a per-session bucket would be
+reset by opening a new session. `capacity` tokens, refilled to
 `capacity` every minute. One `tools/call` consumes one token; the
 discovery surface (`tools/list`, `resources/list`, the manifest) does
 not. Default `capacity = 60`; operators override via

@@ -41,7 +41,7 @@ surface (REST CRUD, audit, deploys, etc.) stays available.
 | `MIDNIGHT_AGENT_PROVIDER` | `anthropic` | Chat provider. Supported values: `anthropic` (or `claude`), `openai`, `minimax`. |
 | `ANTHROPIC_API_KEY` | _unset_ | Required when `MIDNIGHT_AGENT_PROVIDER=anthropic`. Passed through to the Anthropic SDK. Unset = chat panel returns `caller is not configured`; a warning fires once at boot. |
 | `MIDNIGHT_AGENT_CHAT_MODEL` | `claude-opus-5` | Anthropic model id used for the in-product chat panel. |
-| `MIDNIGHT_AGENT_THINKING` | `adaptive` | Extended-thinking mode. `adaptive` (also `on`/`true`) lets the model decide when and how deeply to reason; `off` (also `disabled`/`0`/`false`) turns it off. Silently ignored on models that predate adaptive thinking (Haiku 4.5 and older), which run without it rather than erroring. |
+| `MIDNIGHT_AGENT_THINKING` | `adaptive` | Extended-thinking mode. `adaptive` (also `on`/`true`) lets the model decide when and how deeply to reason; `off` (also `disabled`/`0`/`false`) turns it off in the form each model accepts: `disabled` on most models (with effort capped at `high` on Opus 5 and Haiku 5.5), `between_tools` on Sonnet 5.5 (also capped at `high`). Opus 5.5, Fable and Mythos cannot turn thinking off, so `off` runs them at effort `low` instead. Silently ignored on models that predate adaptive thinking (Haiku 4.5 and older), which run without it rather than erroring. |
 | `MIDNIGHT_AGENT_EFFORT` | `high` | Thinking-depth / token-spend knob (`output_config.effort`): `low`, `medium`, `high`, `xhigh`, `max`. `xhigh` is clamped to `high` on models that predate it; the whole parameter is dropped on models that do not accept it. An unrecognized value logs once and falls back to `high`. |
 | `MIDNIGHT_AGENT_MAX_TOKENS` | _unset_ | Overrides the generation cap. When unset, non-streaming calls use 16,000 and streaming calls 64,000 tokens. Always clamped to the target model's output ceiling. |
 | `OPENAI_API_KEY` | _unset_ | Required when `MIDNIGHT_AGENT_PROVIDER=openai`. Used by the OpenAI Responses API caller. |
@@ -57,6 +57,8 @@ surface (REST CRUD, audit, deploys, etc.) stays available.
 | `MIDNIGHT_AGENT_CONVERSATION_TOKEN_CAP` | `200000` | Per-conversation total token cap. Once exceeded, further turns on that conversation are refused with HTTP 429 before the model is called. |
 | `MIDNIGHT_AGENT_CONVERSATION_COST_CENTS` | `500` ($5.00) | Per-conversation cost cap in USD cents. Same refusal behaviour as the token cap. |
 | `MIDNIGHT_AGENT_HOST_DAILY_COST_CENTS` | `5000` ($50.00) | Per-host daily cost cap in USD cents, across every conversation on the host. Rolls over at UTC midnight; the 429 carries `Retry-After` and a `retry_at` field. |
+
+Both cost caps run on an estimate computed from list prices in `internal/agent/claude/client.go` and `internal/agent/openai/client.go`. A model missing from those tables is charged a deliberately high fallback rate ($15 / $75 per million input / output tokens, logged once per model) so the caps trip early rather than never; add the model's price to the table to get an accurate figure.
 
 ### Turning the agent on
 

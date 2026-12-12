@@ -610,6 +610,27 @@ func (c *caller) accumulateUsage(agg *agent.Usage, resp responseObject) {
 	agg.OutputTokens += resp.Usage.OutputTokens
 	agg.CacheReadTokens += resp.Usage.InputTokensDetails.CachedTokens
 	agg.IterationCount++
+
+	// OpenAI reports cached tokens as a subset of input_tokens; bill
+	// them at the cached rate and the rest at the input rate.
+	cached := resp.Usage.InputTokensDetails.CachedTokens
+	uncached := resp.Usage.InputTokens - cached
+	if uncached < 0 {
+		uncached = 0
+	}
+	price := openAIPricing.PriceOrFallback(resp.Model, func(model string) {
+		if c.logger != nil {
+			c.logger.Printf("agent: no list price for model %q; estimating cost at the conservative fallback rate so budgets still apply", model)
+		}
+	})
+	agg.CostUSDEstimated += price.Cost(uncached, resp.Usage.OutputTokens, 0, cached)
+}
+
+// openAIPricing holds OpenAI list prices per million tokens (standard
+// tier). Reasoning tokens are already counted in output_tokens. A model
+// missing here is charged [agent.UnknownModelPrice].
+var openAIPricing = agent.PriceTable{
+	"gpt-5.1": {InputPer1M: 1.25, OutputPer1M: 10, CacheReadPer1M: 0.125},
 }
 
 func (c *caller) emitUsage(ctx context.Context, u *agent.Usage) {

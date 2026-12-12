@@ -32,7 +32,8 @@ func supportsAdaptiveThinking(model string) bool {
 		strings.HasPrefix(m, "claude-opus-4-7"),
 		strings.HasPrefix(m, "claude-opus-4-6"),
 		strings.HasPrefix(m, "claude-sonnet-5"),
-		strings.HasPrefix(m, "claude-sonnet-4-6"):
+		strings.HasPrefix(m, "claude-sonnet-4-6"),
+		strings.HasPrefix(m, "claude-haiku-5"):
 		return true
 	default:
 		return false
@@ -57,12 +58,58 @@ func supportsXHighEffort(model string) bool {
 	return supportsEffort(model)
 }
 
-// thinkingOffRejectsHighEffort reports whether explicitly disabling
-// thinking on model is rejected at the top two effort levels. On Opus 5
-// `{type: "disabled"}` is accepted only at effort `high` or below.
-func thinkingOffRejectsHighEffort(model string) bool {
+// thinkingOffStyle is how a model lets a caller turn extended thinking
+// off. The answer has changed with nearly every generation since Opus 5,
+// and getting it wrong is a 400 on every call.
+type thinkingOffStyle int
+
+const (
+	// offDisabled: `{type: "disabled"}` is accepted at any effort.
+	offDisabled thinkingOffStyle = iota
+	// offDisabledUpToHigh: `{type: "disabled"}` is accepted only at
+	// effort `high` or below (Opus 5, Haiku 5.5).
+	offDisabledUpToHigh
+	// offBetweenTools: `disabled` is a 400; `{type: "between_tools"}` is
+	// the off switch, also only at effort `high` or below (Sonnet 5.5).
+	offBetweenTools
+	// offUnsupported: thinking cannot be turned off at all (Fable,
+	// Mythos, Opus 5.5). Omit `thinking` and lower effort instead.
+	offUnsupported
+)
+
+func thinkingOffStyleFor(model string) thinkingOffStyle {
 	m := strings.ToLower(strings.TrimSpace(model))
-	return strings.HasPrefix(m, "claude-opus-5")
+	switch {
+	case strings.HasPrefix(m, "claude-fable-5"), strings.HasPrefix(m, "claude-mythos-5"):
+		return offUnsupported
+	case isSnapshotOf(m, "claude-opus-5"):
+		return offDisabledUpToHigh
+	case isSnapshotOf(m, "claude-sonnet-5"):
+		return offDisabled
+	case strings.HasPrefix(m, "claude-sonnet-5-5"):
+		return offBetweenTools
+	case strings.HasPrefix(m, "claude-haiku-5-5"):
+		return offDisabledUpToHigh
+	case strings.HasPrefix(m, "claude-opus-5-"),
+		strings.HasPrefix(m, "claude-sonnet-5-"),
+		strings.HasPrefix(m, "claude-haiku-5-"):
+		// Opus 5.5 and any later 5.x point release: assume the newest
+		// known surface, where an explicit off switch is rejected.
+		return offUnsupported
+	default:
+		return offDisabled
+	}
+}
+
+// isSnapshotOf reports whether m is base itself or base with a dated or
+// versioned snapshot suffix ("claude-opus-5-20260101"), as opposed to a
+// later point release that merely shares the prefix ("claude-opus-5-5").
+func isSnapshotOf(m, base string) bool {
+	if m == base {
+		return true
+	}
+	rest, ok := strings.CutPrefix(m, base+"-")
+	return ok && (strings.HasPrefix(rest, "20") || strings.HasPrefix(rest, "v"))
 }
 
 // maxOutputTokens is the per-model output ceiling. Requests above it are

@@ -12,7 +12,7 @@
 //
 //   - The package owns the MCP wire format, session state, the
 //     `/mcp/v1` endpoint, the `/.well-known/mcp` manifest, the
-//     per-session rate limiter, and the mutation gate header. It does
+//     per-credential rate limiter, and the mutation gate header. It does
 //     NOT own the tool implementations (see internal/agent/tools) or
 //     the audit chain (see internal/audit).
 //   - The mutation gate has two doors:
