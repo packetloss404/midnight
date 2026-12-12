@@ -18,6 +18,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -26,8 +27,10 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/midnight/midnight/internal/build"
+	"github.com/midnight/midnight/internal/procexit"
 	"github.com/midnight/midnight/internal/version"
 )
 
@@ -87,10 +90,74 @@ func runServe(ctx context.Context, args []string, stdout, stderr *os.File) error
 	if cfg.Group != "" {
 		buildkitdArgs = append(buildkitdArgs, "--group", cfg.Group)
 	}
-	cmd := exec.CommandContext(ctx, cfg.Buildkitd, buildkitdArgs...)
+	// Not exec.CommandContext: its cancel SIGKILLs the child, so buildkitd
+	// never got to shut down. superviseBuildkitd sends SIGTERM instead.
+	cmd := exec.Command(cfg.Buildkitd, buildkitdArgs...)
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
-	return cmd.Run()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	return superviseBuildkitd(ctx, cmd, buildkitdStopGrace)
+}
+
+// buildkitdStopGrace bounds how long serve waits for buildkitd after SIGTERM
+// before killing it. It stays under systemd's default 90s TimeoutStopSec so
+// the wrapper, not systemd, makes that call and reports it.
+const buildkitdStopGrace = 60 * time.Second
+
+// superviseBuildkitd waits for a started buildkitd. When ctx ends it sends
+// SIGTERM and waits up to stopGrace, then kills it. It returns nil for a
+// clean stop and an error for a crash, a failed shutdown or a timeout.
+func superviseBuildkitd(ctx context.Context, cmd *exec.Cmd, stopGrace time.Duration) error {
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+
+	select {
+	case err := <-done:
+		// systemd signals buildkitd and this wrapper together, so the child's
+		// exit can be seen before our own stop signal.
+		if buildkitdStopped(err) && procexit.StopRequested(ctx, procexit.ShutdownRaceGrace) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("buildkitd exited: %w", err)
+		}
+		return errors.New("buildkitd exited unexpectedly")
+	case <-ctx.Done():
+	}
+
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		_ = cmd.Process.Kill()
+		<-done
+		return fmt.Errorf("signal buildkitd: %w", err)
+	}
+	timer := time.NewTimer(stopGrace)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		if buildkitdStopped(err) {
+			return nil
+		}
+		return fmt.Errorf("buildkitd shutdown: %w", err)
+	case <-timer.C:
+		_ = cmd.Process.Kill()
+		<-done
+		return fmt.Errorf("buildkitd did not exit within %s of SIGTERM; killed it", stopGrace)
+	}
+}
+
+// buildkitdStopped reports whether err is how buildkitd ends when it is asked
+// to stop. buildkitd exits with status 1 after a clean SIGTERM shutdown (it
+// returns its cancelled context as an error: "got 1 SIGTERM/SIGINTs, forcing
+// shutdown"), and it can also die from the signal itself if it arrives before
+// its handler is installed.
+func buildkitdStopped(err error) bool {
+	if err == nil || procexit.StoppedBySignal(err) {
+		return true
+	}
+	code, ok := procexit.ExitCode(err)
+	return ok && code == 1
 }
 
 func parseServeConfig(args []string) (serveConfig, error) {

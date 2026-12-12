@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/midnight/midnight/internal/procexit"
 )
 
 // EmbeddedRegistry runs github.com/distribution/distribution in fork-exec
@@ -210,7 +212,11 @@ func (e *EmbeddedRegistry) Stop() error {
 		e.mu.Lock()
 		result = e.waitErr
 		e.mu.Unlock()
-		if signaled && isSignalExit(result) {
+		// A child that dies from our signal stopped cleanly. So did one that
+		// died from SIGINT/SIGTERM before we could signal it: under systemd
+		// the whole cgroup gets SIGTERM at once, so the registry is often
+		// gone by the time Stop runs.
+		if (signaled && isSignalExit(result)) || procexit.StoppedBySignal(result) {
 			result = nil
 		}
 	}

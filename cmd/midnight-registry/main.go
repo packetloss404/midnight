@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"github.com/midnight/midnight/internal/build"
+	"github.com/midnight/midnight/internal/procexit"
 	"github.com/midnight/midnight/internal/registry"
 	"github.com/midnight/midnight/internal/version"
 )
@@ -87,7 +88,14 @@ func runServe(ctx context.Context, args []string) error {
 	case <-ctx.Done():
 		return embedded.Stop()
 	case <-embedded.Done():
-		if err := embedded.Wait(); err != nil {
+		err := embedded.Wait()
+		// systemd signals the registry and this wrapper together, so the
+		// child's exit can be seen before our own stop signal. If that signal
+		// follows, the exit was part of the stop, not a crash.
+		if (err == nil || procexit.StoppedBySignal(err)) && procexit.StopRequested(ctx, procexit.ShutdownRaceGrace) {
+			return nil
+		}
+		if err != nil {
 			return fmt.Errorf("registry subprocess exited: %w", err)
 		}
 		return errors.New("registry subprocess exited unexpectedly")
