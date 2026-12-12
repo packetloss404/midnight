@@ -18,7 +18,7 @@ import (
 // on StartInput. The chat backend has no opinion on which Anthropic
 // model is "right" — the value is overridable from the env-driven
 // runtime config the concurrent core track owns.
-const DefaultModel = "claude-opus-5"
+const DefaultModel = "claude-opus-5-5"
 
 // Service is the conversation use-case layer. It wraps the Store and
 // the agent.Caller seam and fans live events to interested SSE

@@ -1,7 +1,11 @@
 // Copyright 2026 Midnight Authors. SPDX-License-Identifier: Apache-2.0.
 package claude
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/midnight/midnight/internal/agent"
+)
 
 // This file encodes the per-model request-surface differences that would
 // otherwise show up as opaque 400s in production. The Anthropic API has
@@ -99,6 +103,23 @@ func thinkingOffStyleFor(model string) thinkingOffStyle {
 	default:
 		return offDisabled
 	}
+}
+
+// defaultEffortFor is the effort sent when neither the request, the caller
+// options nor MIDNIGHT_AGENT_EFFORT picked one.
+//
+// Opus 5.5 recalibrated the levels: its `medium` matches or beats Opus 5 at
+// `high` on coding and analysis work, and at any given level it thinks more
+// than Opus 5 did. Carrying `high` over would make every turn slower and
+// dearer for no measured gain, so it gets `medium` (also the API's own
+// default for it, sent explicitly so the request says what it runs at).
+// Every other model keeps [DefaultEffort].
+func defaultEffortFor(model string) agent.Effort {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if isSnapshotOf(m, "claude-opus-5-5") {
+		return agent.EffortMedium
+	}
+	return DefaultEffort
 }
 
 // isSnapshotOf reports whether m is base itself or base with a dated or

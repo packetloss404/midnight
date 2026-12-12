@@ -44,12 +44,12 @@ const (
 	EnvMaxTokens = "MIDNIGHT_AGENT_MAX_TOKENS" // not-a-failure-code
 
 	// DefaultChatModel is the model used for the in-product agent chat
-	// surface. Recorded in ADR-0023 (amended 2026-12-11).
-	DefaultChatModel anthropic.Model = "claude-opus-5"
+	// surface. Recorded in ADR-0023 (amended 2026-12-12).
+	DefaultChatModel anthropic.Model = "claude-opus-5-5"
 
 	// DefaultDiagnosisModel is the model used for the auto-diagnosis
-	// worker (a concurrent track). Recorded in ADR-0023 (amended 2026-12-11).
-	DefaultDiagnosisModel anthropic.Model = "claude-opus-5"
+	// worker (a concurrent track). Recorded in ADR-0023 (amended 2026-12-12).
+	DefaultDiagnosisModel anthropic.Model = "claude-opus-5-5"
 )
 
 // Options configures [NewCaller]. The zero value is enough for production
@@ -92,7 +92,8 @@ type Options struct {
 
 	// Effort is the default effort level for calls that leave
 	// [agent.CallRequest.Effort] unset. When empty, MIDNIGHT_AGENT_EFFORT
-	// is consulted, then [DefaultEffort].
+	// is consulted, then the model's own default: `medium` on Opus 5.5,
+	// [DefaultEffort] elsewhere.
 	Effort agent.Effort
 
 	// MaxTokens overrides the default generation cap. 0 consults
@@ -107,7 +108,9 @@ type Options struct {
 // the models Midnight ships with.
 const (
 	DefaultThinking = agent.ThinkingAdaptive
-	DefaultEffort   = agent.EffortHigh
+	// DefaultEffort is the effort for models without a default of their
+	// own; see defaultEffortFor.
+	DefaultEffort = agent.EffortHigh
 )
 
 // NewCaller constructs a [agent.Caller] backed by the Anthropic SDK.
@@ -193,26 +196,28 @@ func resolveThinking(opt agent.ThinkingMode) agent.ThinkingMode {
 	}
 }
 
-// resolveEffort picks the caller-level effort default. An unrecognized
-// env value is logged and ignored rather than silently changing the
-// model's behaviour.
+// resolveEffort picks the caller-level effort, or [agent.EffortDefault]
+// when the operator chose none, which leaves the per-model default
+// (defaultEffortFor) to apply at request time. An unrecognized env value
+// is logged and ignored rather than silently changing the model's
+// behaviour.
 func resolveEffort(opt agent.Effort, logger *log.Logger) agent.Effort {
 	if opt != agent.EffortDefault {
 		if opt.Valid() {
 			return opt
 		}
-		return DefaultEffort
+		return agent.EffortDefault
 	}
 	raw := strings.ToLower(strings.TrimSpace(os.Getenv(EnvEffort)))
 	if raw == "" {
-		return DefaultEffort
+		return agent.EffortDefault
 	}
 	candidate := agent.Effort(raw)
 	if !candidate.Valid() || candidate == agent.EffortDefault {
 		if logger != nil {
 			logger.Printf("agent: ignoring unrecognized %s=%q (want low|medium|high|xhigh|max)", EnvEffort, raw)
 		}
-		return DefaultEffort
+		return agent.EffortDefault
 	}
 	return candidate
 }
@@ -263,6 +268,22 @@ func (c *caller) Send(ctx context.Context, req agent.CallRequest) (agent.CallRes
 			return result, fmt.Errorf("agent: model call failed: %w", err)
 		}
 		c.accumulateUsage(&result.Usage, msg)
+
+		if msg.StopReason == anthropic.StopReasonRefusal {
+			// A refused turn's partial content is not an answer: replace
+			// it with a notice so callers never record an empty reply.
+			notice := c.refusalNotice(msg)
+			result.Messages = append(result.Messages, agent.Message{
+				Role:    agent.RoleAssistant,
+				ID:      msg.ID,
+				Content: []agent.ContentBlock{{Kind: agent.BlockText, Text: notice}},
+			})
+			result.FinalText = notice
+			result.StopReason = string(msg.StopReason)
+			result.Iterations = loop.iter
+			c.emitUsage(ctx, &result.Usage)
+			return result, nil
+		}
 
 		// Capture the assistant turn as agent.Message for the result.
 		assistant := assistantToAgentMessage(msg)
@@ -336,6 +357,15 @@ func (c *caller) Stream(ctx context.Context, req agent.CallRequest, out chan<- a
 		loop.params.Messages = append(loop.params.Messages, msg.ToParam())
 
 		if msg.StopReason != anthropic.StopReasonToolUse {
+			if msg.StopReason == anthropic.StopReasonRefusal {
+				// Say so in the transcript; otherwise the chat shows an
+				// empty reply. Text already streamed stays above it.
+				notice := c.refusalNotice(msg)
+				if collectFinalText(msg) != "" {
+					notice = "\n\n" + notice
+				}
+				safeSend(out, agent.StreamEvent{Kind: agent.EventTextDelta, Delta: notice})
+			}
 			usageCopy := agg
 			usageCopy.IterationCount = loop.iter
 			safeSend(out, agent.StreamEvent{
@@ -403,6 +433,12 @@ func (c *caller) streamIteration(ctx context.Context, params anthropic.MessageNe
 			return nil, fmt.Errorf("accumulate stream event: %w", err)
 		}
 		switch variant := event.AsAny().(type) {
+		case anthropic.MessageDeltaEvent:
+			// The SDK's Accumulate keeps stop_reason but not stop_details,
+			// which carries a refusal's category.
+			if variant.Delta.StopReason == anthropic.StopReasonRefusal {
+				msg.StopDetails = variant.Delta.StopDetails
+			}
 		case anthropic.ContentBlockDeltaEvent:
 			// Only text reaches the console. Thinking deltas stay in the
 			// accumulated message: the StreamEvent contract has no
@@ -549,6 +585,9 @@ func (c *caller) applyModelControls(params *anthropic.MessageNewParams, req agen
 	effort := req.Effort
 	if effort == agent.EffortDefault || !effort.Valid() {
 		effort = c.defaultEffort
+	}
+	if effort == agent.EffortDefault {
+		effort = defaultEffortFor(model)
 	}
 
 	if !supportsEffort(model) {
@@ -774,6 +813,23 @@ func assistantToAgentMessage(msg *anthropic.Message) agent.Message {
 		}
 	}
 	return out
+}
+
+// refusalNotice is the reply recorded when Claude's safety classifiers
+// decline a turn (stop_reason "refusal", HTTP 200). The model's own
+// content is empty or partial in that case, so without this the turn
+// would end with no answer and no reason.
+func (c *caller) refusalNotice(msg *anthropic.Message) string {
+	category := string(msg.StopDetails.Category)
+	c.logger.Printf("agent: model %s declined the request (refusal, category=%q)", msg.Model, category)
+	notice := "Claude declined to answer this request."
+	if category != "" {
+		notice = fmt.Sprintf("Claude declined to answer this request (policy category: %s).", category)
+	}
+	if explanation := strings.TrimSpace(msg.StopDetails.Explanation); explanation != "" {
+		notice += " " + explanation
+	}
+	return notice + " Try rephrasing it."
 }
 
 func collectFinalText(msg *anthropic.Message) string {

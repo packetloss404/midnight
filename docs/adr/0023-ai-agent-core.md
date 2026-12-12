@@ -30,17 +30,40 @@ and auto-diagnosis worker each live in their own ADR.
 
 | Surface | Default model | Override env var |
 |---|---|---|
-| Chat | `claude-opus-5` | `MIDNIGHT_AGENT_CHAT_MODEL` |
-| Diagnosis | `claude-opus-5` | `MIDNIGHT_AGENT_DIAGNOSIS_MODEL` |
+| Chat | `claude-opus-5-5` | `MIDNIGHT_AGENT_CHAT_MODEL` |
+| Diagnosis | `claude-opus-5-5` | `MIDNIGHT_AGENT_DIAGNOSIS_MODEL` |
 
 > **Amended 2026-12-11.** This ADR originally pinned chat to
 > `claude-sonnet-4-6` and diagnosis to `claude-opus-4-7`. Both defaults
-> have since moved to `claude-opus-5` in
-> `internal/agent/claude/client.go`; the table above records the current
-> defaults, and the rationale below describes the original choice.
-> Moving to `claude-opus-5-5` additionally requires persisting thinking
-> blocks across turns (they are currently dropped from stored history)
-> and re-tuning effort, whose default there is `medium`.
+> later moved to `claude-opus-5` in `internal/agent/claude/client.go`.
+> The rationale below describes the original choice.
+>
+> **Amended 2026-12-12.** Both defaults are now `claude-opus-5-5`
+> (cheaper per token than Opus 5, and stronger at the multistep tool work
+> both surfaces do). What the move required, and what it left alone:
+>
+> - *Effort.* Opus 5.5 runs at `medium` unless the request or
+>   `MIDNIGHT_AGENT_EFFORT` says otherwise: its levels are recalibrated,
+>   its `medium` matches Opus 5 at `high`, and keeping `high` would make
+>   every turn longer and dearer. Other models keep `high`.
+> - *Thinking off.* Opus 5.5 cannot turn thinking off;
+>   `MIDNIGHT_AGENT_THINKING=off` runs it at effort `low` instead.
+> - *Preserved thinking.* Opus 5.5 rejects edited history under its
+>   thinking blocks. The tool loop sends every block back unchanged and
+>   keeps the system prompt and tool list fixed within a call, so the
+>   check holds. Earlier chat turns are replayed from stored history
+>   without their thinking blocks, which the API accepts; each turn
+>   simply starts without the previous turns' reasoning. Persisting the
+>   blocks would restore it, but stored history is rebuilt (tool inputs
+>   are re-encoded), so that needs `prefix_mismatch_behavior: drop_block`
+>   and a newer SDK first.
+> - *Refusals.* Opus 5.5's safety classifiers can decline a turn with
+>   `stop_reason: refusal` and no content. The agent now records a short
+>   notice naming the category instead of an empty reply. Server-side
+>   `fallbacks` are not enabled: the pinned SDK (v1.43.0) cannot replay
+>   the `fallback` content block a fallback response carries.
+> - *Not affected.* The agent never forces `tool_choice` and does not
+>   use computer use, the two other request shapes Opus 5.5 rejects.
 
 Sonnet 4.6 is fast, cheap, and competent at tool-driven workflows — the
 dominant chat shape. Opus 4.7 is the heavier model for the (lower-volume,

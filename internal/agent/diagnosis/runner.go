@@ -32,7 +32,7 @@ const EnvModel = "MIDNIGHT_AGENT_DIAGNOSIS_MODEL"
 const EnvRate = "MIDNIGHT_AGENT_DIAGNOSIS_RATE"
 
 // DefaultModel is the model used for diagnosis when no override is set.
-const DefaultModel = "claude-opus-5"
+const DefaultModel = "claude-opus-5-5"
 
 // DefaultTimeout caps every diagnosis run end-to-end (Caller + Conversation
 // persistence + metadata write). The runner spawns a goroutine with this

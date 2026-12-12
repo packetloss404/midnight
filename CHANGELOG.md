@@ -8,6 +8,17 @@ correspond to individual public commits. See [Public Git History](README.md#publ
 
 ## Unreleased
 
+### Changed (2026-12-12, agent default model)
+
+- The agent chat and build-failure diagnosis now default to
+  `claude-opus-5-5` (was `claude-opus-5`). With no effort configured it
+  runs at `medium`, its recalibrated equivalent of Opus 5's `high`; other
+  models keep `high`. `MIDNIGHT_AGENT_CHAT_MODEL`,
+  `MIDNIGHT_AGENT_DIAGNOSIS_MODEL` and `MIDNIGHT_AGENT_EFFORT` still
+  override both. See the 2026-12-12 amendment in ADR-0023.
+- When Claude's safety classifiers decline a turn, the agent now records
+  a short notice naming the policy category instead of an empty reply.
+
 ### Added and fixed (2026-10-27, acceptance gaps)
 
 - Added restart-safe UTC audit checkpoint scheduling, atomic signing under
