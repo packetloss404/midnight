@@ -1,0 +1,18 @@
+# Keeps the SHA-pinned GitHub Actions current. Dependabot rewrites both the
+# commit SHA and its trailing "# vX.Y.Z" comment, and
+# scripts/ci/check-action-pins.sh fails CI if an update ever leaves a
+# movable reference behind. Go and npm dependencies are not listed: their
+# updates arrive as security PRs and through reviewed refreshes.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: ci
+      include: scope
