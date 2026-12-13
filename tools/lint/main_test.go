@@ -313,6 +313,31 @@ func TestRunRejectsBranchLikeWorkflowUsesReference(t *testing.T) {
 	}
 }
 
+// Release evidence may upload with the v4 tag or a commit SHA pinned to a v4
+// release; a pin to another major version is still refused.
+func TestRunAcceptsPinnedReleaseEvidenceUpload(t *testing.T) {
+	pinned := "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2"
+	for _, tc := range []struct {
+		uses string
+		ok   bool
+	}{
+		{pinned, true},
+		{"actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v5.0.0", false},
+		{"actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02", false},
+	} {
+		root := t.TempDir()
+		writeScaffold(t, root)
+		workflow := strings.Replace(releaseCheckWorkflow(), "uses: actions/upload-artifact@v4", "uses: "+tc.uses, 1)
+		writeFile(t, root, ".github/workflows/release-check.yml", workflow)
+
+		var stdout, stderr bytes.Buffer
+		err := run(root, &stdout, &stderr)
+		if (err == nil) != tc.ok {
+			t.Errorf("uses %q: run error = %v, want ok=%v; stderr=%s", tc.uses, err, tc.ok, stderr.String())
+		}
+	}
+}
+
 func TestRunAllowsPinnedWorkflowUsesReferences(t *testing.T) {
 	root := t.TempDir()
 	writeScaffold(t, root)

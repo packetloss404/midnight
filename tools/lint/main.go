@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -135,6 +136,12 @@ const (
 	releaseArtifactName                 = "phase0-release-evidence"
 	maxReleaseArtifactRetentionDays     = 14
 )
+
+// releaseArtifactUploadPattern accepts the v4 upload action by tag or, as
+// scripts/ci/check-action-pins.sh requires, pinned to a commit SHA whose
+// version comment names a v4 release.
+var releaseArtifactUploadPattern = regexp.MustCompile(
+	`(?m)^\s*(?:-\s*)?uses:\s*actions/upload-artifact@(?:v4|[0-9a-f]{40}\s+#\s*v4(?:\.\d+){0,2})\s*$`)
 
 var requiredAutomationNames = []string{
 	"lint",
@@ -1034,7 +1041,7 @@ func checkReleaseCheckWorkflow(content string) error {
 	if !strings.Contains(content, requiredReleaseCheckWorkflowCommand) {
 		return fmt.Errorf(".github/workflows/release-check.yml must run: %s", requiredReleaseCheckWorkflowCommand)
 	}
-	if !strings.Contains(content, "uses: "+releaseArtifactUploadAction) {
+	if !releaseArtifactUploadPattern.MatchString(content) {
 		return fmt.Errorf(".github/workflows/release-check.yml must upload %s using %s", releaseEvidenceDir, releaseArtifactUploadAction)
 	}
 	if !strings.Contains(content, "name: "+releaseArtifactName) {
