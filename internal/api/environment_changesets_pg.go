@@ -46,7 +46,7 @@ func (c *PostgresTenantMutationCoordinator) GetEnvironmentChangeset(ctx context.
 		return EnvironmentChangesetView{}, err
 	}
 	var view EnvironmentChangesetView
-	err := c.Pool.WithTxOpts(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx *pg.Tx) error {
+	err := withTenantSnapshot(ctx, c.Pool, pgx.RepeatableRead, func(tx *pg.Tx) error {
 		// The response always includes per-service configuration revision state,
 		// including deployment identifiers. Require service visibility even when
 		// there is no active draft whose item kinds could otherwise narrow access.
@@ -72,9 +72,12 @@ func (c *PostgresTenantMutationCoordinator) GetEnvironmentChangeset(ctx context.
 		}
 		view = environmentChangesetView(changeset, validation)
 		view.ConfigurationState, err = loadEnvironmentConfigurationStateInTx(mutationCtx, tx, authorization.ProjectID, request.EnvironmentID)
-		return nil
+		return err
 	})
-	return view, err
+	if err != nil {
+		return EnvironmentChangesetView{}, err
+	}
+	return view, nil
 }
 
 func (c *PostgresTenantMutationCoordinator) ValidateEnvironmentChangeset(ctx context.Context, request EnvironmentChangesetReadRequest, expectedRevision int64) (EnvironmentChangesetView, error) {
@@ -82,7 +85,7 @@ func (c *PostgresTenantMutationCoordinator) ValidateEnvironmentChangeset(ctx con
 		return EnvironmentChangesetView{}, err
 	}
 	var view EnvironmentChangesetView
-	err := c.Pool.WithTxOpts(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx *pg.Tx) error {
+	err := withTenantSnapshot(ctx, c.Pool, pgx.RepeatableRead, func(tx *pg.Tx) error {
 		mutationCtx, authorization, err := c.authorizeEnvironmentChangesetInTx(ctx, tx, request, identity.CapabilityServiceRead, c.now().Truncate(time.Microsecond))
 		if err != nil {
 			return err
@@ -103,9 +106,12 @@ func (c *PostgresTenantMutationCoordinator) ValidateEnvironmentChangeset(ctx con
 		}
 		view = environmentChangesetView(changeset, validation)
 		view.ConfigurationState, err = loadEnvironmentConfigurationStateInTx(mutationCtx, tx, authorization.ProjectID, request.EnvironmentID)
-		return nil
+		return err
 	})
-	return view, err
+	if err != nil {
+		return EnvironmentChangesetView{}, err
+	}
+	return view, nil
 }
 
 func (c *PostgresTenantMutationCoordinator) PutEnvironmentChangeset(ctx context.Context, request EnvironmentChangesetMutationRequest) (TenantMutationResult, error) {

@@ -54,6 +54,23 @@ persists the increment. This preserves existing idempotent responses and
 avoids a bulk rewrite. It adds a history lookup, which should be profiled on
 long-lived environments.
 
+## When loading a page changes the database
+
+Opening the packaged console against a disposable PostgreSQL 16 instance
+exposed a race. Each authenticated HTTP request refreshed the same session
+row. Under repeatable read, a newer refresh could invalidate the transaction
+before it locked the session. Eleven of twelve simultaneous changeset and
+GitHub link reads returned HTTP 503 in one reproduction. PostgreSQL logged
+serialization failures.
+
+The [snapshot helper](../internal/api/tenant_mutation_pg.go) repeats the
+database read with its original isolation level, including the session and
+permission checks. It stops after five attempts or cancellation. External
+provider calls stay outside the retry. The
+[durable browser test](../web-next/e2e-postgres/human-control-plane.e2e.ts)
+checks simultaneous reads against a real session, including the expected
+404 for a new service with no GitHub link.
+
 ## Two different performance problems
 
 | Question | Baseline | Candidate | How to interpret it |

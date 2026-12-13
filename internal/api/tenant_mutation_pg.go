@@ -968,6 +968,36 @@ func (c *PostgresTenantMutationCoordinator) now() time.Time {
 	return time.Now().UTC()
 }
 
+// Authentication refreshes the session row on every request. When the
+// console loads several panels at once, a newer refresh can invalidate
+// the snapshot before session revalidation locks that row. Retry a fresh
+// snapshot, including every permission check. Use only for database reads
+// without external effects. Callers must replace, not append to, prior results.
+func withTenantSnapshot(ctx context.Context, pool *pg.Pool, isolation pgx.TxIsoLevel, read func(*pg.Tx) error) error {
+	return retryTenantRead(ctx, func() error {
+		return pool.WithTxOpts(ctx, pgx.TxOptions{IsoLevel: isolation, AccessMode: pgx.ReadWrite}, read)
+	})
+}
+
+func retryTenantRead(ctx context.Context, read func() error) error {
+	const attempts = 5
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := read()
+		var dbErr *pgconn.PgError
+		if attempt+1 == attempts || !errors.As(err, &dbErr) || (dbErr.Code != "40001" && dbErr.Code != "40P01") {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After((5 * time.Millisecond) << attempt):
+		}
+	}
+}
+
 func isTenantMutationRetryable(err error) bool {
 	if errors.Is(err, errTenantProjectConflictRace) ||
 		errors.Is(err, errTenantServiceConflictRace) ||

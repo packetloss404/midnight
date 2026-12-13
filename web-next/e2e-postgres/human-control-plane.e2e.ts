@@ -78,6 +78,18 @@ test("enrolls a real administrator, applies encrypted variables and runtime chan
   const serviceId = destination.pathname.split("/")[4];
   const environmentId = destination.searchParams.get("env");
   expect(environmentId).toBeTruthy();
+  // Each request touches the same human session. A fresh service has no
+  // GitHub link, and every concurrent draft read must still return a view.
+  const reads = await page.evaluate(async ({ token, environmentId, serviceId }) => {
+    return Promise.all(Array.from({ length: 12 }, async (_, i) => {
+      const path = i % 2 === 0
+        ? `/api/v1alpha/environments/${environmentId}/changeset`
+        : `/api/v1alpha/services/${serviceId}/github`;
+      const response = await fetch(path, { headers: { Authorization: `Bearer ${token}` } });
+      return response.status;
+    }));
+  }, { token, environmentId, serviceId });
+  expect(reads).toEqual(Array.from({ length: 12 }, (_, i) => i % 2 === 0 ? 200 : 404));
   const servicePath = `/api/v1alpha/services/${serviceId}/environments/${environmentId}`;
   const changesetPath = `/api/v1alpha/environments/${environmentId}/changeset`;
   await page.goto(`/projects/${projectId}/services/${serviceId}/configure?env=${environmentId}&configure=source`);

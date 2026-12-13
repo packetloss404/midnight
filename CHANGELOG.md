@@ -23,6 +23,9 @@ package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
 
 **Fixed**
 
+- Changeset, operation group and GitHub source reads retry transient
+  PostgreSQL conflicts while rechecking the human session and permissions.
+  Changeset views report configuration read failures.
 - A replacement draft no longer reuses a reviewed revision. Refresh open
   drafts after upgrading. The first creation request still uses revision zero.
 - The local dashboard profile uses the Compose API. Disk-served consoles
