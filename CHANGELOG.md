@@ -35,6 +35,9 @@ package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
   close it when the deferred page arrives.
 - Draft actions and review menus remain reachable on small screens. Project
   navigation and keyboard hints stay legible in the service inspector.
+- The Debian build dependencies accept any Go 1.26, which distributions
+  ship (Ubuntu 24.04 has 1.26.8). `make package-deb` still builds with the
+  exact toolchain `go.mod` requires.
 
 **Performance**
 
@@ -48,7 +51,9 @@ package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
 - Updated Go to 1.26.12 and refreshed Go and web dependencies. Removed two
   obsolete web advisory exceptions.
 - Windows CLI config rewrites now restrict file access to the current user.
-  Existing files get the new protection on their next rewrite.
+  Existing files get the new protection on their next rewrite. The check
+  verifies who can access the file rather than the exact permission text,
+  which NTFS may extend on its own, and a Windows CI job now runs it.
 - Manual release builds cannot publish. Tag builds verify signed Debian
   checksums and preserve image indexes with per-component SPDX and SLSA
   evidence.
@@ -75,6 +80,30 @@ Fresh-host acceptance, live provider checks and an off-host
   override both. See the 2026-12-12 amendment in ADR-0023.
 - When Claude's safety classifiers decline a turn, the agent now records
   a short notice naming the policy category instead of an empty reply.
+
+### Fixed (2026-12-11, agent costs, MCP sessions and service shutdown)
+
+- Agent dollar caps now count every current model. Opus 5.5, Sonnet 5.5,
+  Haiku 5.5 (including its higher rate above 100K prompt tokens), Fable 5.2
+  and the Mythos models have list prices, and Fable 5.1's cache-read price
+  is corrected. A model with no known price is charged $15 / $75 per
+  million input / output tokens and logged once, so caps trip early instead
+  of never. OpenAI usage is now costed as well.
+- `MIDNIGHT_AGENT_THINKING=off` sends the form each model accepts instead
+  of a request the API rejects: `disabled` (effort capped at `high` where
+  required), `between_tools` on Sonnet 5.5, or effort `low` on models that
+  cannot turn thinking off.
+- Each tool-loop step reads the earlier conversation from the prompt cache.
+- The MCP rate limit applies per credential, so opening new sessions no
+  longer resets it. Clients sharing one operator token now share its
+  60-calls-per-minute budget. Sessions expire after 30 idle minutes and at
+  most 1,024 are kept. An unknown or expired `Mcp-Session-Id` returns 404,
+  and `DELETE` ends a session.
+- Stopping `midnight-registry` or `midnight-buildkit` no longer records a
+  failed unit. The BuildKit wrapper now stops `buildkitd` with SIGTERM and
+  waits up to 60 seconds instead of killing it. A crashed child still fails
+  the unit, so `Restart=on-failure` still applies.
+- The acceptance tests pass with the default macOS temporary directory.
 
 ### Added and fixed (2026-10-27, acceptance gaps)
 
