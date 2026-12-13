@@ -3,8 +3,6 @@
 package main
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -13,14 +11,13 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/midnight/midnight/internal/cliconfig"
+	"github.com/midnight/midnight/internal/idempotency"
+	"github.com/midnight/midnight/pkg/midnightctl"
 )
 
 // changesetFlags are the flags every `midnight changeset` subcommand accepts.
 type changesetFlags struct {
 	environmentID *string
-	apiBase       *string
-	token         *string
 	key           *string
 	revision      *int64
 }
@@ -28,95 +25,129 @@ type changesetFlags struct {
 func defineChangesetFlags(fs *flag.FlagSet) changesetFlags {
 	return changesetFlags{
 		environmentID: cliEnvironmentIDFlag(fs, "environment whose changeset is being reviewed"),
-		apiBase:       cliAPIBaseFlag(fs, "Midnight API base URL (overrides environment and stored server)"),
-		token:         fs.String("token", "", "Midnight API bearer token (overrides environment and stored credential)"),
-		key:           cliIdempotencyKeyFlag(fs, "idempotency key; required for changeset apply and discard"),
+		key:           cliIdempotencyKeyFlag(fs, "idempotency key; required for changeset apply, apply-and-deploy, and discard"),
 		revision:      fs.Int64("revision", 0, "positive changeset revision the transition expects"),
 	}
 }
 
 func runChangeset(args []string, stdout io.Writer) error {
+	usageError := func(format string, args ...any) error {
+		return &CLIExitError{Code: cliUsageExitCode, Cause: fmt.Errorf(format, args...)}
+	}
 	if len(args) < 1 {
-		return fmt.Errorf("usage: midnight changeset get|validate|apply|discard --environment-id <id> [--revision <n>] [--idempotency-key <key>]")
+		return usageError("usage: midnight changeset get|validate|apply|apply-and-deploy|discard --environment-id <id> [--revision <n>] [--idempotency-key <key>]")
 	}
 	command := args[0]
 	switch command {
-	case "get", "validate", "apply", "discard":
+	case "get", "validate", "apply", "apply-and-deploy", "discard":
 	default:
-		return fmt.Errorf("unknown changeset command %q", command)
+		return usageError("unknown changeset command %q", command)
 	}
-	fs := flag.NewFlagSet("midnight changeset "+command, flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs, cfg := newAPIFlagSet("midnight changeset "+command, io.Discard)
 	f := defineChangesetFlags(fs)
 	if err := fs.Parse(args[1:]); err != nil {
-		return err
+		return usageError("%w", err)
 	}
 	if fs.NArg() != 0 {
-		return fmt.Errorf("midnight changeset %s takes no positional arguments", command)
+		return usageError("midnight changeset %s takes no positional arguments", command)
 	}
 	environmentID := strings.TrimSpace(*f.environmentID)
-	endpoint := strings.TrimRight(strings.TrimSpace(*f.apiBase), "/")
-	token := strings.TrimSpace(*f.token)
-	key := strings.TrimSpace(*f.key)
+	key := *f.key
 	revision := *f.revision
 	revisionSet := flagSupplied(fs, "revision")
 	if revisionSet && revision < 1 {
-		return fmt.Errorf("--revision must be a positive integer")
+		return usageError("--revision must be a positive integer")
 	}
 	if environmentID == "" {
-		return fmt.Errorf("--environment-id is required")
+		return usageError("--environment-id is required")
 	}
 	if command != "get" && !revisionSet {
-		return fmt.Errorf("--revision is required for changeset %s", command)
+		return usageError("--revision is required for changeset %s", command)
 	}
-	if (command == "apply" || command == "discard") && key == "" {
-		return fmt.Errorf("--idempotency-key is required for changeset %s", command)
+	if command == "apply" || command == "apply-and-deploy" || command == "discard" {
+		if key == "" {
+			return usageError("--idempotency-key is required for changeset %s", command)
+		}
+		if strings.Contains(key, ",") || idempotency.ValidateKey(idempotency.Key(key)) != nil {
+			return usageError("--idempotency-key must be 1 to 255 visible ASCII characters without commas")
+		}
 	}
-	credentials, err := cliconfig.ResolveCredentials(cliconfig.ResolveOptions{APIBase: endpoint, Token: token})
+	client, err := newHumanChangesetClient(cfg)
 	if err != nil {
-		return err
+		return usageError("%w", err)
 	}
 	path := "/api/v1alpha/environments/" + url.PathEscape(environmentID) + "/changeset"
 	method := http.MethodGet
-	var body []byte
+	ctx, cancel := cliOutputContext(stdout)
+	defer cancel()
+	request := midnightctl.TransitionEnvironmentChangesetRequest{ExpectedRevision: revision}
+	validator := midnightctl.ChangesetIfMatch(fmt.Sprintf(`"%d"`, revision))
+	var call func() (*http.Response, error)
 	switch command {
 	case "get":
-	case "validate", "apply", "discard":
+		call = func() (*http.Response, error) { return client.client.GetEnvironmentChangeset(ctx, environmentID) }
+	case "validate":
+		call = func() (*http.Response, error) {
+			return client.client.ValidateEnvironmentChangeset(ctx, environmentID, request)
+		}
+	case "apply":
+		params := midnightctl.ApplyEnvironmentChangesetParams{IdempotencyKey: key, IfMatch: validator}
+		call = func() (*http.Response, error) {
+			return client.client.ApplyEnvironmentChangeset(ctx, environmentID, &params, request)
+		}
+	case "apply-and-deploy":
+		params := midnightctl.ApplyAndDeployEnvironmentChangesetParams{IdempotencyKey: key, IfMatch: validator}
+		call = func() (*http.Response, error) {
+			return client.client.ApplyAndDeployEnvironmentChangeset(ctx, environmentID, &params, request)
+		}
+	case "discard":
+		params := midnightctl.DiscardEnvironmentChangesetParams{IdempotencyKey: key, IfMatch: validator}
+		call = func() (*http.Response, error) {
+			return client.client.DiscardEnvironmentChangeset(ctx, environmentID, &params, request)
+		}
+	}
+	if command != "get" {
 		method = http.MethodPost
 		path += "/" + command
-		body, err = json.Marshal(map[string]int64{"expected_revision": revision})
-		if err != nil {
-			return err
+	}
+	var applied midnightctl.EnvironmentApplyAndDeployResponse
+	var out any
+	if command == "apply-and-deploy" {
+		out = &applied
+	}
+	responseBody, err := executeGeneratedCLIRead(call, method, path, out)
+	if err != nil {
+		return err
+	}
+	if command == "apply-and-deploy" {
+		if applied.OperationGroupId == "" || applied.OperationGroupId != applied.OperationGroup.Id || applied.OperationGroup.EnvironmentId != environmentID {
+			return fmt.Errorf("invalid apply-and-deploy response: operation group identity does not match the requested environment")
 		}
-	default:
-		return fmt.Errorf("unknown changeset command %q", command)
+		if applied.AppliedRevision != applied.OperationGroup.ConfigurationRevision {
+			return fmt.Errorf("invalid apply-and-deploy response: inconsistent configuration revision")
+		}
+		return writeOperationGroupOutput(stdout, responseBody, applied.OperationGroup, cfg.JSON)
 	}
-	req, err := http.NewRequestWithContext(context.Background(), method, credentials.APIBase+path, bytes.NewReader(body))
-	if err != nil {
+	// Existing changeset commands retain their raw JSON default for scripts.
+	// Explicit machine formats use the same output conventions as other reads.
+	if selection := cliOutputSelectionFor(stdout, cfg.JSON); selection.format != "table" {
+		var view struct {
+			Changeset struct {
+				ID string `json:"id"`
+			} `json:"changeset"`
+		}
+		if selection.format == "name" {
+			if err := json.Unmarshal(responseBody, &view); err != nil {
+				return &cliResponseDecodeFailure{Err: err}
+			}
+		}
+		return writeChangesetMachineOutput(stdout, responseBody, view.Changeset.ID, cfg.JSON)
+	}
+	if _, err := stdout.Write(responseBody); err != nil {
 		return err
 	}
-	if len(body) > 0 {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	if credentials.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+credentials.Token)
-	}
-	if key != "" {
-		req.Header.Set("Idempotency-Key", key)
-	}
-	if command == "apply" || command == "discard" {
-		req.Header.Set("If-Match", fmt.Sprintf(`"%d"`, revision))
-	}
-	response, responseBody, err := executeCLIRequest(authHTTPClient, req, maxCLIResponseBytes)
-	if err != nil {
-		return err
-	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return apiStatusError(method, req.URL.RequestURI(), response.Status, responseBody)
-	}
-	_, _ = stdout.Write(responseBody)
 	if len(responseBody) == 0 || responseBody[len(responseBody)-1] != '\n' {
-		fmt.Fprintln(stdout)
+		_, err = fmt.Fprintln(stdout)
 	}
-	return nil
+	return err
 }

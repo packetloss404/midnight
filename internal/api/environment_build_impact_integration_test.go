@@ -157,7 +157,7 @@ func TestEnvironmentApplyAndDeployBuildImpactRoutesRuntimeReplayAndPinnedRebuild
 	if buildDraft.Code != http.StatusOK || json.Unmarshal(buildDraft.Body.Bytes(), &buildView) != nil || len(buildView.Validation.AffectedResources) != 1 || buildView.Validation.AffectedResources[0].DeploymentAction != environmentDeploymentActionRebuild {
 		t.Fatalf("build draft status=%d impact=%#v body=%s", buildDraft.Code, buildView.Validation.AffectedResources, buildDraft.Body.String())
 	}
-	buildApply := doRouterRequest(handler, http.MethodPost, v1alphaPrefix+"/environments/env_build_impact/changeset/apply-and-deploy", `{"expected_revision":1}`, map[string]string{"Authorization": auth, "Idempotency-Key": "build-impact-source-apply", "If-Match": `"1"`})
+	buildApply := doRouterRequest(handler, http.MethodPost, v1alphaPrefix+"/environments/env_build_impact/changeset/apply-and-deploy", `{"expected_revision":3}`, map[string]string{"Authorization": auth, "Idempotency-Key": "build-impact-source-apply", "If-Match": `"3"`})
 	var buildAccepted EnvironmentApplyAndDeployResponse
 	if buildApply.Code != http.StatusAccepted || json.Unmarshal(buildApply.Body.Bytes(), &buildAccepted) != nil || len(buildAccepted.OperationGroup.Items) != 1 {
 		t.Fatalf("build apply status=%d response=%#v body=%s", buildApply.Code, buildAccepted, buildApply.Body.String())

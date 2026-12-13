@@ -1144,7 +1144,7 @@ func atomicWriteJSON(path string, value any, fileMode, dirMode os.FileMode) erro
 		return fmt.Errorf("marshal: %w", err)
 	}
 	data = append(data, '\n')
-	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-")
+	tmp, err := createConfigTemp(path, fileMode)
 	if err != nil {
 		return fmt.Errorf("temp file: %w", err)
 	}

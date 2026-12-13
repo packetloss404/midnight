@@ -45,8 +45,8 @@ Selector flags accept a slug or an id wherever the command resolves names
 (`midnight init`, `midnight link`, `midnight up`); elsewhere they take an id.
 
 `--idempotency-key` is the one spelling for a caller-supplied replay key on
-every mutating command. Omitting it is normal: commands derive a deterministic
-key from the exact request intent.
+mutating commands. Some commands derive a key from the request when omitted.
+Changeset apply, apply-and-deploy, and discard require an explicit key.
 
 ## Reading the deploy state
 
@@ -101,7 +101,13 @@ bare status line.
 ## Config as code and changesets
 
 `midnight config validate|diff|apply|sync` and
-`midnight changeset get|validate|apply|discard` take the canonical
-`--api-base`, `--token`, `--idempotency-key`, `--file`, `--revision`, and
-`--environment-id` flags, and list them in `--help` like every other command.
-`--endpoint` continues to work as the hidden alias for `--api-base`.
+`midnight changeset get|validate|apply|apply-and-deploy|discard` list their
+flags in `--help`. Use `--api-base` (alias `--endpoint`) to select the server.
+
+Pass `--environment-id` to each changeset command. Every transition including
+validation requires a positive `--revision`. Use `--idempotency-key` for each
+write. Apply & Deploy returns a group ID with `--output name`. Read the group
+with `midnight operation-group get --environment-id <id> --group-id <id>`.
+Both commands default to a table and emit one complete document for JSONL.
+The older changeset commands retain their JSON default. Their `--output name`
+prints the changeset ID when a draft or transitioned changeset is present.

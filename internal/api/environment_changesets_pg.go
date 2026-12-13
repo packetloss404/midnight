@@ -162,8 +162,20 @@ func (c *PostgresTenantMutationCoordinator) PutEnvironmentChangeset(ctx context.
 					result = TenantMutationResult{Response: response}
 					return nil
 				}
-				current = EnvironmentChangeset{ID: changesetID, WorkspaceID: authorization.WorkspaceID, ProjectID: authorization.ProjectID, EnvironmentID: request.EnvironmentID, CreatedBy: request.Principal.UserID, State: "draft", Revision: 1, CreatedAt: now, UpdatedAt: now}
-				if _, err := tx.Exec(mutationCtx, `INSERT INTO environment_changesets (id,workspace_id,project_id,environment_id,created_by,note,state,revision,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,'draft',1,$7,$7)`, current.ID, current.WorkspaceID, current.ProjectID, current.EnvironmentID, current.CreatedBy, strings.TrimSpace(request.Note), now); err != nil {
+				// Zero still means "no draft". A new draft must never reuse an
+				// ETag from this environment, even after a discard or apply.
+				current = EnvironmentChangeset{ID: changesetID, WorkspaceID: authorization.WorkspaceID, ProjectID: authorization.ProjectID, EnvironmentID: request.EnvironmentID, CreatedBy: request.Principal.UserID, State: "draft", CreatedAt: now, UpdatedAt: now}
+				err = tx.QueryRow(mutationCtx, `
+					INSERT INTO environment_changesets (id,workspace_id,project_id,environment_id,created_by,note,state,revision,created_at,updated_at)
+					VALUES ($1,$2,$3,$4,$5,$6,'draft',
+					        (SELECT COALESCE(MAX(revision),0)+1 FROM environment_changesets WHERE environment_id=$4),
+					        $7,$7)
+					ON CONFLICT (environment_id) WHERE state='draft' DO NOTHING
+					RETURNING revision`, current.ID, current.WorkspaceID, current.ProjectID, current.EnvironmentID, current.CreatedBy, strings.TrimSpace(request.Note), now).Scan(&current.Revision)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return errTenantEnvironmentConflictRace
+				}
+				if err != nil {
 					return fmt.Errorf("insert environment changeset: %w", err)
 				}
 			} else if loadErr != nil {
@@ -838,7 +850,14 @@ func (c *PostgresTenantMutationCoordinator) applyEnvironmentChangesetVariablesIn
 }
 
 func loadActiveEnvironmentChangesetInTx(ctx context.Context, tx *pg.Tx, environmentID string, lock bool) (EnvironmentChangeset, error) {
-	query := `SELECT id,workspace_id,project_id,environment_id,created_by,note,state,revision,applied_configuration_revision,created_at,updated_at,applied_at,discarded_at FROM environment_changesets WHERE environment_id=$1 AND state='draft'`
+	// Older servers reset each new draft to revision 1. Fence an existing
+	// colliding draft on reads as well as writes. The next edit or transition
+	// persists the incremented value. Never rewrite historical replay bodies.
+	query := `SELECT id,workspace_id,project_id,environment_id,created_by,note,state,
+	                 GREATEST(revision, (SELECT MAX(revision)+1 FROM environment_changesets
+	                                     WHERE environment_id=$1 AND state<>'draft')),
+	                 applied_configuration_revision,created_at,updated_at,applied_at,discarded_at
+	            FROM environment_changesets WHERE environment_id=$1 AND state='draft'`
 	if lock {
 		query += ` FOR UPDATE`
 	}

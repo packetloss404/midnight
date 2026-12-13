@@ -86,16 +86,60 @@ func TestEnvironmentApplyAndDeployRevisionReplaySnapshotAndPromotion(t *testing.
 	if put.Code != http.StatusOK || strings.Contains(put.Body.String(), "never-return-this") {
 		t.Fatalf("draft status=%d body=%s", put.Code, put.Body.String())
 	}
-	headers := map[string]string{"Authorization": "Bearer " + login.AccessToken, "Idempotency-Key": "apply-deploy-transition", "If-Match": `"1"`}
-	apply := doRouterRequest(handler, http.MethodPost, v1alphaPrefix+"/environments/env_apply_deploy/changeset/apply-and-deploy", `{"expected_revision":1}`, headers)
-	if apply.Code != http.StatusAccepted || strings.Contains(apply.Body.String(), "never-return-this") {
+	// A review of draft A must never authorize a different draft B. Creating
+	// B still uses zero, even though its own version now follows A's discard.
+	const draftPath = v1alphaPrefix + "/environments/env_apply_deploy/changeset"
+	auth := "Bearer " + login.AccessToken
+	if put.Header().Get("ETag") != `"1"` {
+		t.Fatalf("initial draft ETag=%q", put.Header().Get("ETag"))
+	}
+	discarded := doRouterRequest(handler, http.MethodPost, draftPath+"/discard", `{"expected_revision":1}`, map[string]string{"Authorization": auth, "Idempotency-Key": "discard-first-draft", "If-Match": `"1"`})
+	if discarded.Code != http.StatusOK || discarded.Header().Get("ETag") != `"2"` {
+		t.Fatalf("discard status=%d ETag=%q", discarded.Code, discarded.Header().Get("ETag"))
+	}
+	replacement := doRouterRequest(handler, http.MethodPut, draftPath, strings.Replace(putBody, "never-return-this", "replacement-secret", 1), map[string]string{"Authorization": auth, "Idempotency-Key": "create-replacement", "If-Match": `"0"`})
+	if replacement.Code != http.StatusOK || replacement.Header().Get("ETag") != `"3"` || strings.Contains(replacement.Body.String(), "replacement-secret") {
+		t.Fatalf("replacement status=%d ETag=%q", replacement.Code, replacement.Header().Get("ETag"))
+	}
+	staleHeaders := map[string]string{"Authorization": auth, "Idempotency-Key": "stale-replaced-draft", "If-Match": `"1"`}
+	staleApply := doRouterRequest(handler, http.MethodPost, draftPath+"/apply-and-deploy", `{"expected_revision":1}`, staleHeaders)
+	if staleApply.Code != http.StatusPreconditionFailed || !strings.Contains(staleApply.Body.String(), `"current_revision":3`) {
+		t.Fatalf("stale Apply & Deploy status=%d, want 412 with current revision 3", staleApply.Code)
+	}
+	// Simulate upgrading with a colliding draft already saved by an older
+	// server. The read and all writes must agree on the corrected revision.
+	if _, err := pool.Exec(ctx, `UPDATE environment_changesets SET revision=1 WHERE environment_id='env_apply_deploy' AND state='draft'`); err != nil {
+		t.Fatal(err)
+	}
+	get := doRouterRequest(handler, http.MethodGet, draftPath, "", map[string]string{"Authorization": auth})
+	var refreshed EnvironmentChangesetView
+	if get.Code != http.StatusOK || get.Header().Get("ETag") != `"3"` || json.Unmarshal(get.Body.Bytes(), &refreshed) != nil || refreshed.Changeset == nil || refreshed.Changeset.Revision != 3 {
+		t.Fatalf("legacy draft status=%d ETag=%q", get.Code, get.Header().Get("ETag"))
+	}
+	for _, action := range []string{"validate", "apply", "discard", "apply-and-deploy"} {
+		stale := doRouterRequest(handler, http.MethodPost, draftPath+"/"+action, `{"expected_revision":1}`, map[string]string{"Authorization": auth, "Idempotency-Key": "stale-" + action, "If-Match": `"1"`})
+		if stale.Code != http.StatusPreconditionFailed {
+			t.Fatalf("stale %s status=%d", action, stale.Code)
+		}
+	}
+	staleEdit := doRouterRequest(handler, http.MethodPut, draftPath, strings.Replace(putBody, `"expected_revision":0`, `"expected_revision":1`, 1), map[string]string{"Authorization": auth, "Idempotency-Key": "stale-edit", "If-Match": `"1"`})
+	if staleEdit.Code != http.StatusPreconditionFailed {
+		t.Fatalf("stale edit status=%d", staleEdit.Code)
+	}
+	var groups int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM environment_operation_groups WHERE environment_id='env_apply_deploy'`).Scan(&groups); err != nil || groups != 0 {
+		t.Fatalf("stale requests created %d groups, err=%v", groups, err)
+	}
+	headers := map[string]string{"Authorization": "Bearer " + login.AccessToken, "Idempotency-Key": "apply-deploy-transition", "If-Match": `"3"`}
+	apply := doRouterRequest(handler, http.MethodPost, v1alphaPrefix+"/environments/env_apply_deploy/changeset/apply-and-deploy", `{"expected_revision":3}`, headers)
+	if apply.Code != http.StatusAccepted || strings.Contains(apply.Body.String(), "never-return-this") || strings.Contains(apply.Body.String(), "replacement-secret") {
 		t.Fatalf("apply-and-deploy status=%d body=%s", apply.Code, apply.Body.String())
 	}
 	var accepted EnvironmentApplyAndDeployResponse
 	if err := json.Unmarshal(apply.Body.Bytes(), &accepted); err != nil {
 		t.Fatal(err)
 	}
-	if accepted.AppliedRevision != 1 || accepted.OperationGroup.State != "accepted" || len(accepted.OperationGroup.Items) != 1 || accepted.OperationGroup.Items[0].IntakeState != "queued" {
+	if accepted.Changeset == nil || accepted.Changeset.ID != refreshed.Changeset.ID || accepted.Changeset.Revision != 4 || accepted.AppliedRevision != 1 || accepted.OperationGroup.State != "accepted" || len(accepted.OperationGroup.Items) != 1 || accepted.OperationGroup.Items[0].IntakeState != "queued" {
 		t.Fatalf("accepted response=%#v", accepted)
 	}
 	item := accepted.OperationGroup.Items[0]
@@ -121,7 +165,7 @@ func TestEnvironmentApplyAndDeployRevisionReplaySnapshotAndPromotion(t *testing.
 	if err := pool.QueryRow(ctx, `SELECT variable_versions FROM deployment_config_snapshots WHERE deployment_id=$1`, item.DeploymentID).Scan(&variableVersions); err != nil || !strings.Contains(string(variableVersions), "RELEASE_TOKEN") {
 		t.Fatalf("fresh snapshot variables=%s err=%v", variableVersions, err)
 	}
-	replay := doRouterRequest(handler, http.MethodPost, v1alphaPrefix+"/environments/env_apply_deploy/changeset/apply-and-deploy", `{"expected_revision":1}`, headers)
+	replay := doRouterRequest(handler, http.MethodPost, v1alphaPrefix+"/environments/env_apply_deploy/changeset/apply-and-deploy", `{"expected_revision":3}`, headers)
 	if replay.Code != apply.Code || replay.Body.String() != apply.Body.String() || replay.Header().Get("Idempotent-Replayed") != "true" {
 		t.Fatalf("replay status=%d replay=%q body=%s", replay.Code, replay.Header().Get("Idempotent-Replayed"), replay.Body.String())
 	}
@@ -157,7 +201,7 @@ func TestEnvironmentApplyAndDeployRevisionReplaySnapshotAndPromotion(t *testing.
 	if partialDraft.Code != http.StatusOK {
 		t.Fatalf("partial draft status=%d body=%s", partialDraft.Code, partialDraft.Body.String())
 	}
-	partial := doRouterRequest(handler, http.MethodPost, v1alphaPrefix+"/environments/env_apply_deploy/changeset/apply-and-deploy", `{"expected_revision":1}`, map[string]string{"Authorization": "Bearer " + login.AccessToken, "Idempotency-Key": "apply-deploy-partial", "If-Match": `"1"`})
+	partial := doRouterRequest(handler, http.MethodPost, v1alphaPrefix+"/environments/env_apply_deploy/changeset/apply-and-deploy", `{"expected_revision":5}`, map[string]string{"Authorization": "Bearer " + login.AccessToken, "Idempotency-Key": "apply-deploy-partial", "If-Match": `"5"`})
 	if partial.Code != http.StatusAccepted || strings.Contains(partial.Body.String(), "partial-secret") {
 		t.Fatalf("partial apply status=%d body=%s", partial.Code, partial.Body.String())
 	}
@@ -399,7 +443,11 @@ func TestDeploymentSnapshotRevisionFollowsApplyFreshReplayAndRollback(t *testing
 		if put.Code != http.StatusOK {
 			t.Fatalf("apply-only draft status=%d body=%s", put.Code, put.Body.String())
 		}
-		apply := doRouterRequest(handler, http.MethodPost, v1alphaPrefix+"/environments/env_revision_binding/changeset/apply", `{"expected_revision":1}`, map[string]string{"Authorization": "Bearer " + login.AccessToken, "Idempotency-Key": key + "-apply", "If-Match": `"1"`})
+		var draft EnvironmentChangesetView
+		if err := json.Unmarshal(put.Body.Bytes(), &draft); err != nil || draft.Changeset == nil || put.Header().Get("ETag") != strongVersionETag(draft.Changeset.Revision) {
+			t.Fatalf("apply-only draft missing matching revision and ETag: %v", err)
+		}
+		apply := doRouterRequest(handler, http.MethodPost, v1alphaPrefix+"/environments/env_revision_binding/changeset/apply", fmt.Sprintf(`{"expected_revision":%d}`, draft.Changeset.Revision), map[string]string{"Authorization": "Bearer " + login.AccessToken, "Idempotency-Key": key + "-apply", "If-Match": put.Header().Get("ETag")})
 		if apply.Code != http.StatusOK {
 			t.Fatalf("apply-only status=%d body=%s", apply.Code, apply.Body.String())
 		}

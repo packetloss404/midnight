@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -705,15 +704,8 @@ func TestAtomicWriteSurvivesCrash(t *testing.T) {
 	if err != nil || got != "v2" {
 		t.Fatalf("got %q err=%v", got, err)
 	}
-	if runtime.GOOS != "windows" {
-		info, err := os.Stat(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if info.Mode().Perm()&0o077 != 0 {
-			t.Fatalf("mode = %v, want owner-only", info.Mode())
-		}
-	}
+	assertPrivateConfigFile(t, path)
+	assertPrivateConfigFile(t, filepath.Join(filepath.Dir(path), FallbackCredentialFileName))
 }
 
 func TestUserFacingErrorsDoNotLeakPackagePrefixAndGuideSetup(t *testing.T) {

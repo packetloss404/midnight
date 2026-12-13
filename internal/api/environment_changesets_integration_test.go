@@ -219,7 +219,7 @@ func TestEnvironmentChangesetRefreshAtomicApplyReplayAndRedaction(t *testing.T) 
 	if mixed.Code != http.StatusOK || !strings.Contains(mixed.Body.String(), `"kind":"variable"`) || !strings.Contains(mixed.Body.String(), `"kind":"runtime"`) || !strings.Contains(mixed.Body.String(), `"kind":"networking"`) || !strings.Contains(mixed.Body.String(), `"kind":"storage"`) || strings.Contains(mixed.Body.String(), "mixed-secret-value") {
 		t.Fatalf("mixed sync status=%d body=%s", mixed.Code, mixed.Body.String())
 	}
-	mixedApply := doRouterRequest(handler, http.MethodPost, v1alphaPrefix+"/environments/env_changeset/changeset/apply", `{"expected_revision":1}`, map[string]string{"Authorization": "Bearer " + login.AccessToken, "Idempotency-Key": "changeset-apply-mixed-1", "If-Match": `"1"`})
+	mixedApply := doRouterRequest(handler, http.MethodPost, v1alphaPrefix+"/environments/env_changeset/changeset/apply", `{"expected_revision":3}`, map[string]string{"Authorization": "Bearer " + login.AccessToken, "Idempotency-Key": "changeset-apply-mixed-1", "If-Match": `"3"`})
 	if mixedApply.Code != http.StatusOK {
 		t.Fatalf("mixed apply status=%d body=%s", mixedApply.Code, mixedApply.Body.String())
 	}
@@ -261,12 +261,12 @@ func TestEnvironmentChangesetRefreshAtomicApplyReplayAndRedaction(t *testing.T) 
 	if limited.Code != http.StatusOK {
 		t.Fatalf("limited sync status=%d body=%s", limited.Code, limited.Body.String())
 	}
-	limitedApplyHeaders := map[string]string{"Authorization": "Bearer " + login.AccessToken, "Idempotency-Key": "changeset-apply-limited-1", "If-Match": `"1"`}
-	limitedApply := doRouterRequest(handler, http.MethodPost, v1alphaPrefix+"/environments/env_changeset/changeset/apply", `{"expected_revision":1}`, limitedApplyHeaders)
+	limitedApplyHeaders := map[string]string{"Authorization": "Bearer " + login.AccessToken, "Idempotency-Key": "changeset-apply-limited-1", "If-Match": `"5"`}
+	limitedApply := doRouterRequest(handler, http.MethodPost, v1alphaPrefix+"/environments/env_changeset/changeset/apply", `{"expected_revision":5}`, limitedApplyHeaders)
 	if limitedApply.Code != http.StatusConflict || !strings.Contains(limitedApply.Body.String(), "workspace volume limit exceeded") {
 		t.Fatalf("limited apply status=%d body=%s", limitedApply.Code, limitedApply.Body.String())
 	}
-	limitedReplay := doRouterRequest(handler, http.MethodPost, v1alphaPrefix+"/environments/env_changeset/changeset/apply", `{"expected_revision":1}`, limitedApplyHeaders)
+	limitedReplay := doRouterRequest(handler, http.MethodPost, v1alphaPrefix+"/environments/env_changeset/changeset/apply", `{"expected_revision":5}`, limitedApplyHeaders)
 	if limitedReplay.Code != limitedApply.Code || limitedReplay.Body.String() != limitedApply.Body.String() || limitedReplay.Header().Get("Idempotent-Replayed") != "true" {
 		t.Fatalf("limited replay status=%d replay=%q body=%s", limitedReplay.Code, limitedReplay.Header().Get("Idempotent-Replayed"), limitedReplay.Body.String())
 	}
@@ -284,7 +284,7 @@ func TestEnvironmentChangesetRefreshAtomicApplyReplayAndRedaction(t *testing.T) 
 	// Replacing the denied draft with a remove+add swap has zero net delta.
 	// Removals execute first, so both admission and the table trigger allow it
 	// while the final gauge remains one.
-	neutralDocument := configSyncDocument{APIVersion: "midnight/v1alpha", EnvironmentID: "env_changeset", ExpectedRevision: int64Pointer(1), Changes: []EnvironmentChangesetInput{
+	neutralDocument := configSyncDocument{APIVersion: "midnight/v1alpha", EnvironmentID: "env_changeset", ExpectedRevision: int64Pointer(5), Changes: []EnvironmentChangesetInput{
 		{Kind: "storage", Operation: "remove", ServiceID: "svc_changeset", TargetID: volumeID, Name: "data", ExpectedVersion: int64Pointer(volumeVersion)},
 		{Kind: "storage", Operation: "add", ServiceID: "svc_changeset", Name: "cache", Storage: &EnvironmentStorageSpec{SizeBytes: 1 << 30, MountPath: "/cache"}},
 	}}
@@ -292,11 +292,11 @@ func TestEnvironmentChangesetRefreshAtomicApplyReplayAndRedaction(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	neutral := doRouterRequest(handler, http.MethodPost, v1alphaPrefix+"/config/sync", string(neutralJSON), map[string]string{"Authorization": "Bearer " + login.AccessToken, "Idempotency-Key": "changeset-sync-neutral-1", "If-Match": `"1"`})
+	neutral := doRouterRequest(handler, http.MethodPost, v1alphaPrefix+"/config/sync", string(neutralJSON), map[string]string{"Authorization": "Bearer " + login.AccessToken, "Idempotency-Key": "changeset-sync-neutral-1", "If-Match": `"5"`})
 	if neutral.Code != http.StatusOK {
 		t.Fatalf("neutral sync status=%d body=%s", neutral.Code, neutral.Body.String())
 	}
-	neutralApply := doRouterRequest(handler, http.MethodPost, v1alphaPrefix+"/environments/env_changeset/changeset/apply", `{"expected_revision":2}`, map[string]string{"Authorization": "Bearer " + login.AccessToken, "Idempotency-Key": "changeset-apply-neutral-1", "If-Match": `"2"`})
+	neutralApply := doRouterRequest(handler, http.MethodPost, v1alphaPrefix+"/environments/env_changeset/changeset/apply", `{"expected_revision":6}`, map[string]string{"Authorization": "Bearer " + login.AccessToken, "Idempotency-Key": "changeset-apply-neutral-1", "If-Match": `"6"`})
 	if neutralApply.Code != http.StatusOK {
 		t.Fatalf("neutral apply status=%d body=%s", neutralApply.Code, neutralApply.Body.String())
 	}

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/midnight/midnight/internal/cliconfig"
 	"github.com/midnight/midnight/pkg/midnightctl"
 )
 
@@ -25,6 +26,21 @@ func newGeneratedCLIReadClient(cfg *apiCommandConfig) (*generatedCLIReadClient, 
 	if err != nil {
 		return nil, err
 	}
+	return generatedCLIClientFor(legacy)
+}
+
+func newHumanChangesetClient(cfg *apiCommandConfig) (*generatedCLIReadClient, error) {
+	legacy, err := newCLIAPIClient(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if legacy.credentialKind != cliconfig.CredentialKindHumanSession {
+		return nil, errors.New("changesets and operation groups require a human session. Run `midnight login`")
+	}
+	return generatedCLIClientFor(legacy)
+}
+
+func generatedCLIClientFor(legacy *cliAPIClient) (*generatedCLIReadClient, error) {
 	baseURL := strings.TrimRight(legacy.baseURL, "/") + "/api/v1alpha"
 	client, err := midnightctl.NewClient(
 		baseURL,
