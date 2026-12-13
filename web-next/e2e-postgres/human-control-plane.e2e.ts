@@ -5,6 +5,7 @@ import { authenticatePage, browserRequest, freshPassword, login, seedExistingRec
 import { registerInvitationOnboardingTests } from "./invitation-onboarding";
 import { registerDiagnosisTests } from "./diagnosis";
 import { registerTenantChatTests } from "./tenant-chat";
+import { registerRolloutTests } from "./rollout";
 
 // One disposable database has one first-run claim. Keep dependent human flows
 // in one serial suite, with credentials only in worker memory.
@@ -315,9 +316,18 @@ test("project automation credentials admit only scoped CI work and stop working 
   await staleDialog.getByRole("button", { name: "Keep token", exact: true }).click();
   const deployments = await browserRequest(page, administrator.token, `/api/v1alpha/services/${administrator.serviceId}/deployments?environment_id=${administrator.environmentId}&limit=100`);
   expect(deployments.body.items).toHaveLength(1);
-  // This harness has no worker: acceptance is durable queue admission, never
-  // evidence of image pull, runtime secret delivery, or serving traffic.
-  expect(deployments.body.items[0].status).toBe("QUEUED");
+  // Acceptance is durable queue admission, never evidence of image pull,
+  // runtime secret delivery, or serving traffic. Without a worker the
+  // deployment stays queued. With MIDNIGHT_PG_E2E_RUNTIME=1 the real worker
+  // claims it and must refuse this image, which no trust policy admits.
+  const { runtime } = JSON.parse(await readFile(process.env.MIDNIGHT_PG_E2E_STATE_PATH!, "utf8")) as { runtime?: unknown };
+  if (!runtime) {
+    expect(deployments.body.items[0].status).toBe("QUEUED");
+  } else {
+    await expect.poll(async () => (await browserRequest(page, administrator.token,
+      `/api/v1alpha/services/${administrator.serviceId}/deployments?environment_id=${administrator.environmentId}&limit=100`)).body.items[0].status,
+    { timeout: 60_000 }).toBe("FAILED");
+  }
 });
 
 test("administrator recovery keeps MFA, revokes every previous session, and admits the replacement password", async ({ page, browser }) => {
@@ -362,6 +372,7 @@ test("administrator recovery keeps MFA, revokes every previous session, and admi
 registerInvitationOnboardingTests({ administrator: () => administrator });
 registerDiagnosisTests({ administrator: () => administrator });
 registerTenantChatTests({ administrator: () => administrator });
+registerRolloutTests({ administrator: () => administrator });
 
 function card(page: Page, title: string) {
   return page.locator("section").filter({ has: page.getByRole("heading", { name: title, exact: true }) }).last();

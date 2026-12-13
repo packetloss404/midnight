@@ -30,6 +30,11 @@ import {
 import { SCOPE_LABEL } from "./panels/variables/helpers";
 import { useCommitStagedChanges } from "./panels/variables/api";
 import { presentError } from "@/lib/errorPresentation";
+import {
+  forgetOperationGroup,
+  recalledOperationGroup,
+  rememberOperationGroup,
+} from "@/lib/operationGroupMemory";
 
 export type StagedChangesBannerProps = {
   projectId?: string;
@@ -50,6 +55,32 @@ export type StagedChangesBannerProps = {
   onViewDeployment?: (serviceId: string, deploymentId?: string) => void;
 };
 
+type SubmittedActivity = {
+  id: string;
+  environment_id: string;
+  state: string;
+  services: Array<{
+    service_id: string;
+    requires_deploy?: boolean;
+    deployment_action?: EnvironmentDeploymentAction;
+    intake_state: string;
+    operation_id?: string;
+    deployment_id?: string;
+    operation_state?: string;
+    deployment_state?: string;
+    failure?: string;
+  }>;
+};
+
+// A reload keeps the tab's last Apply & Deploy group for this environment.
+// Its services and state come from the server once the group is re-read.
+function restoredActivity(environmentId?: string): SubmittedActivity | null {
+  const id = recalledOperationGroup(environmentId);
+  return id && environmentId
+    ? { id, environment_id: environmentId, state: "accepted", services: [] }
+    : null;
+}
+
 export function StagedChangesBanner({
   projectId,
   environmentId,
@@ -69,22 +100,9 @@ export function StagedChangesBanner({
     "idle" | "refreshing" | "ready" | "error"
   >("idle");
   const [saveStatus, setSaveStatus] = useState<"idle" | "waiting" | "saving" | "saved" | "error">("idle");
-  const [submittedActivity, setSubmittedActivity] = useState<{
-    id: string;
-    environment_id: string;
-    state: string;
-    services: Array<{
-      service_id: string;
-      requires_deploy?: boolean;
-      deployment_action?: EnvironmentDeploymentAction;
-      intake_state: string;
-      operation_id?: string;
-      deployment_id?: string;
-      operation_state?: string;
-      deployment_state?: string;
-      failure?: string;
-    }>;
-  } | null>(null);
+  const [submittedActivity, setSubmittedActivity] = useState<SubmittedActivity | null>(
+    () => restoredActivity(environmentId),
+  );
   const lastAutosaveAttempt = useRef("");
   const reviewTrigger = useRef<HTMLButtonElement | null>(null);
   const reviewPanel = useRef<HTMLDivElement | null>(null);
@@ -112,6 +130,16 @@ export function StagedChangesBanner({
     refetchInterval: (query) =>
       isTerminalActivityState(query.state.data?.state) ? false : 4_000,
   });
+  const missingGroupId =
+    operationGroup.error instanceof ApiError &&
+    (operationGroup.error.status === 404 || operationGroup.error.status === 403)
+      ? scopedSubmittedActivity?.id
+      : undefined;
+  useEffect(() => {
+    if (!missingGroupId || !environmentId) return;
+    forgetOperationGroup(environmentId, missingGroupId);
+    setSubmittedActivity((current) => (current?.id === missingGroupId ? null : current));
+  }, [missingGroupId, environmentId]);
   const visibleActivity = operationGroup.data
     ? activityFromOperationGroup(operationGroup.data)
     : scopedSubmittedActivity;
@@ -230,6 +258,10 @@ export function StagedChangesBanner({
               })),
             },
       );
+      rememberOperationGroup(
+        result.operation_group?.environment_id ?? (environmentId as string),
+        result.operation_group?.id ?? result.operation_group_id,
+      );
       setReviewOpen(false);
       void reconcile();
     },
@@ -313,7 +345,7 @@ export function StagedChangesBanner({
   useEffect(() => {
     if (previousEnvironment.current === environmentId) return;
     previousEnvironment.current = environmentId;
-    setSubmittedActivity(null);
+    setSubmittedActivity(restoredActivity(environmentId));
     setActivityOpen(false);
     setReviewOpen(false);
     setMessage("");

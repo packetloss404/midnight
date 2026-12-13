@@ -138,7 +138,7 @@ jobs:
   browser-postgres:
     name: Browser with durable human sessions
     runs-on: ${{ vars.MIDNIGHT_CI_RUNNER || 'ubuntu-24.04' }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:16-alpine
@@ -165,9 +165,12 @@ jobs:
         working-directory: web-next
       - run: npx playwright install --with-deps chromium
         working-directory: web-next
-      - name: Exercise real setup, sessions, and configuration
+      - name: Exercise real setup, sessions, configuration, and rollouts
         env:
           MIDNIGHT_PG_E2E_DSN: postgres://midnight_e2e:midnight_e2e@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/midnight_browser_e2e?sslmode=disable
+          # A disposable registry and a real deploy worker on the runner's
+          # Docker engine, so Apply & Deploy is checked against containers.
+          MIDNIGHT_PG_E2E_RUNTIME: '1'
         run: npx playwright test --config playwright.postgres.config.ts
         working-directory: web-next
       - name: Retain browser diagnostics
