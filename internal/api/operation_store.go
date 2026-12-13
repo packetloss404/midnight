@@ -61,6 +61,35 @@ type OperationPageStore interface {
 	ListPage(context.Context, OperationListFilter, *OperationListCursor, int) (OperationListPage, error)
 }
 
+// Inventory needs only ordered messages and timestamps for operations it
+// already listed. Keep the public single-operation read and its existence
+// checks separate from this optional bulk projection.
+type inventoryEventReader interface {
+	inventoryEvents(context.Context, []orailtypes.ID) (map[orailtypes.ID][]OperationEvent, error)
+}
+
+func inventoryEvents(ctx context.Context, store OperationStore, ids []orailtypes.ID) (map[orailtypes.ID][]OperationEvent, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	if reader, ok := store.(inventoryEventReader); ok {
+		return reader.inventoryEvents(ctx, ids)
+	}
+	out := make(map[orailtypes.ID][]OperationEvent, len(ids))
+	for _, id := range ids {
+		events, err := store.ListEvents(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		out[id] = events
+	}
+	return out, nil
+}
+
+func (s *ObservedOperationStore) inventoryEvents(ctx context.Context, ids []orailtypes.ID) (map[orailtypes.ID][]OperationEvent, error) {
+	return inventoryEvents(ctx, s.OperationStore, ids)
+}
+
 // OperationLifecycleObserver receives best-effort notifications when an
 // operation transitions to a terminal lifecycle state. Implementations MUST
 // be non-blocking with respect to the FSM (return promptly, do work in a

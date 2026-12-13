@@ -28,7 +28,7 @@ name: ${COMPOSE_PROJECT_NAME:-midnight-local}
 # then falls back to $MIDNIGHT_DATABASE_URL.
 x-database-url: &database-url ${MIDNIGHT_DATABASE_URL:-postgresql://${MIDNIGHT_POSTGRES_USER:-midnight}:${MIDNIGHT_POSTGRES_PASSWORD:-midnight}@postgres:5432/${MIDNIGHT_POSTGRES_DB:-midnight}?sslmode=disable}
 
-x-go-image: &go-image golang:${MIDNIGHT_GO_IMAGE_TAG:-1.26.10}-bookworm
+x-go-image: &go-image golang:${MIDNIGHT_GO_IMAGE_TAG:-1.26.12}-bookworm
 
 x-go-volumes: &go-volumes
   - type: bind
@@ -299,7 +299,7 @@ services:
       context: .
       dockerfile: deploy/oci/deploy-worker/Dockerfile
       args:
-        GO_VERSION: ${MIDNIGHT_GO_IMAGE_TAG:-1.26.10}
+        GO_VERSION: ${MIDNIGHT_GO_IMAGE_TAG:-1.26.12}
     container_name: midnight-deploy-worker
     restart: unless-stopped
     working_dir: /workspace
@@ -465,7 +465,7 @@ services:
       - -ec
       - npm ci && exec npm run dev -- --host 0.0.0.0 --port 5173
     environment:
-      MIDNIGHT_API_URL: ${MIDNIGHT_API_URL:-http://localhost:8080}
+      MIDNIGHT_API_PROXY_TARGET: ${MIDNIGHT_API_PROXY_TARGET:-http://api:8080}
     ports:
       - 127.0.0.1:${MIDNIGHT_DASHBOARD_PORT:-15173}:5173
     volumes:

@@ -693,7 +693,11 @@ func dashboardRuntimeInventoryHandler(projectStore ProjectStore, serviceStore Se
 		if registry != nil {
 			agents = registry.Snapshot()
 		}
-		serviceMetadata := dashboardRuntimeServiceMetadataByService(r.Context(), operationStore, operations)
+		serviceMetadata, err := dashboardRuntimeServiceMetadataByService(r.Context(), operationStore, operations)
+		if err != nil {
+			writeRequestError(w, r, http.StatusInternalServerError, failurecodes.InternalError, "deployment event list failed", nil)
+			return
+		}
 		applyDashboardAgentRuntimeMetadata(serviceMetadata, agents)
 		agentRoutes := dashboardRouteSignalsByService(services, agents)
 		runtimeServices := make([]dashboardRuntimeService, 0, len(services))
@@ -1067,65 +1071,84 @@ func inferDashboardTemplateEngine(templateID string, fallbackEngine string, fall
 	return fallbackEngine, fallbackVersion
 }
 
-func dashboardRuntimeServiceMetadataByService(ctx context.Context, operationStore OperationStore, operations []orailtypes.Operation) map[string]dashboardRuntimeServiceMetadata {
+// Bound how many deployment histories we retain at once. Operations arrive
+// oldest first, so newer deployments replace older metadata for a service.
+const inventoryEventBatchSize = 64
+
+func dashboardRuntimeServiceMetadataByService(ctx context.Context, operationStore OperationStore, operations []orailtypes.Operation) (map[string]dashboardRuntimeServiceMetadata, error) {
 	metadata := make(map[string]dashboardRuntimeServiceMetadata)
-	for _, operation := range operations {
-		if operation.Kind != "deploy" {
-			continue
+	ids := make([]orailtypes.ID, 0, inventoryEventBatchSize)
+	for len(operations) > 0 {
+		ids = ids[:0]
+		n := 0
+		for n < len(operations) && len(ids) < inventoryEventBatchSize {
+			if operations[n].Kind == "deploy" {
+				ids = append(ids, operations[n].ID)
+			}
+			n++
 		}
-		events, err := operationStore.ListEvents(ctx, operation.ID)
+		histories, err := inventoryEvents(ctx, operationStore, ids)
 		if err != nil {
-			continue
+			return nil, err
 		}
-		var opTemplateID, opServiceID, opRoute string
-		var opFields map[string]string
-		var lastEvent string
-		var lastEventAt time.Time
-		for _, event := range events {
-			if strings.TrimSpace(event.Message) != "" {
-				lastEvent = event.Message
-				lastEventAt = event.CreatedAt
-			}
-			templateID, serviceID, ok := parseDashboardTemplateDeployEventMessage(event.Message)
-			if ok {
-				opTemplateID = templateID
-				opServiceID = serviceID
-				opFields = fieldsFromDashboardEvent(event.Message)
-			}
-			if serviceID, fields, ok := parseDashboardDeployIntakeEventMessage(event.Message); ok {
-				opServiceID = serviceID
-				opFields = fields
-			}
-			if fields, ok := parseDashboardDeployWorkerEventMessage(event.Message); ok {
-				opFields = mergeDashboardEventFields(opFields, fields)
-				if opServiceID == "" {
-					opServiceID = fields["service_id"]
-				}
-			}
-			if route, ok := parseDashboardPromoteRouteEventMessage(event.Message); ok {
-				opRoute = route
+		for _, operation := range operations[:n] {
+			if events := histories[operation.ID]; len(events) != 0 {
+				recordDeploymentMetadata(metadata, operation, events)
 			}
 		}
-		if opServiceID == "" {
-			continue
+		operations = operations[n:]
+	}
+	return metadata, nil
+}
+
+func recordDeploymentMetadata(metadata map[string]dashboardRuntimeServiceMetadata, operation orailtypes.Operation, events []OperationEvent) {
+	var opTemplateID, opServiceID, opRoute string
+	var opFields map[string]string
+	var lastEvent string
+	var lastEventAt time.Time
+	for _, event := range events {
+		if strings.TrimSpace(event.Message) != "" {
+			lastEvent = event.Message
+			lastEventAt = event.CreatedAt
 		}
-		metadata[opServiceID] = dashboardRuntimeServiceMetadata{
-			TemplateID:     opTemplateID,
-			DatabaseName:   opFields["database_name"],
-			DeploymentID:   opFields["deployment_id"],
-			InstanceID:     opFields["instance_id"],
-			OperationID:    string(operation.ID),
-			OperationState: operation.State,
-			Queue:          queue.Name(opFields["queue"]),
-			JobID:          opFields["job_id"],
-			JobState:       queue.JobState(opFields["job_state"]),
-			RouteIntent:    opFields["route_intent"],
-			Route:          opRoute,
-			LastEvent:      lastEvent,
-			LastEventAt:    lastEventAt,
+		templateID, serviceID, ok := parseDashboardTemplateDeployEventMessage(event.Message)
+		if ok {
+			opTemplateID = templateID
+			opServiceID = serviceID
+			opFields = fieldsFromDashboardEvent(event.Message)
+		}
+		if serviceID, fields, ok := parseDashboardDeployIntakeEventMessage(event.Message); ok {
+			opServiceID = serviceID
+			opFields = fields
+		}
+		if fields, ok := parseDashboardDeployWorkerEventMessage(event.Message); ok {
+			opFields = mergeDashboardEventFields(opFields, fields)
+			if opServiceID == "" {
+				opServiceID = fields["service_id"]
+			}
+		}
+		if route, ok := parseDashboardPromoteRouteEventMessage(event.Message); ok {
+			opRoute = route
 		}
 	}
-	return metadata
+	if opServiceID == "" {
+		return
+	}
+	metadata[opServiceID] = dashboardRuntimeServiceMetadata{
+		TemplateID:     opTemplateID,
+		DatabaseName:   opFields["database_name"],
+		DeploymentID:   opFields["deployment_id"],
+		InstanceID:     opFields["instance_id"],
+		OperationID:    string(operation.ID),
+		OperationState: operation.State,
+		Queue:          queue.Name(opFields["queue"]),
+		JobID:          opFields["job_id"],
+		JobState:       queue.JobState(opFields["job_state"]),
+		RouteIntent:    opFields["route_intent"],
+		Route:          opRoute,
+		LastEvent:      lastEvent,
+		LastEventAt:    lastEventAt,
+	}
 }
 
 func applyDashboardAgentRuntimeMetadata(metadata map[string]dashboardRuntimeServiceMetadata, agents []AgentSnapshot) {

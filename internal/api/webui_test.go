@@ -12,6 +12,43 @@ import (
 	"testing/fstest"
 )
 
+func TestDiskConsoleRecoversAfterBuildAndServesNewIndex(t *testing.T) {
+	dist := filepath.Join(t.TempDir(), "private-console-path")
+	t.Setenv(webNextDistDirEnv, dist)
+	mux := http.NewServeMux()
+	registerWebUI(mux, nil)
+	check := func(path string, status int, body string) {
+		t.Helper()
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, path, nil))
+		if rr.Code != status || !strings.Contains(rr.Body.String(), body) || strings.Contains(rr.Body.String(), "private-console-path") {
+			t.Fatalf("%s: status %d, body %q", path, rr.Code, rr.Body)
+		}
+	}
+	check("/login", 503, "console unavailable")
+	check("/api/missing", 404, "")
+	if err := os.MkdirAll(filepath.Join(dist, "assets"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dist, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("index.html", "first bundle")
+	check("/login", 200, "first bundle")
+	write("index.html", "second bundle")
+	check("/projects/example", 200, "second bundle")
+	write("assets/current.js", "current asset")
+	write("assets/.hidden", "hidden asset")
+	check("/assets/current.js", 200, "current asset")
+	check("/assets/.hidden", 404, "")
+	check("/assets/stale.js", 404, "")
+	write("index.html", "")
+	check("/login", 503, "console unavailable")
+}
+
 func TestSPAHandlerServesAssetsAndFallsBackToIndex(t *testing.T) {
 	root := fstest.MapFS{
 		"index.html":    {Data: []byte("<!doctype html><div id=root></div>")},

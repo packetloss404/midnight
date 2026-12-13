@@ -16,6 +16,10 @@ type publishingOperationStore struct {
 	hub *operationStreamHub
 }
 
+func (s *publishingOperationStore) inventoryEvents(ctx context.Context, ids []orailtypes.ID) (map[orailtypes.ID][]OperationEvent, error) {
+	return inventoryEvents(ctx, s.OperationStore, ids)
+}
+
 // NewPublishingOperationStore returns a wrapper that publishes appended
 // events to the supplied hub.
 func newPublishingOperationStore(inner OperationStore, hub *operationStreamHub) OperationStore {
