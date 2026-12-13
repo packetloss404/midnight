@@ -85,7 +85,17 @@ repository. Optional provider-backed agent chat and build diagnosis require
 separate credentials. The [verification ledger](docs/feature-verification.md)
 distinguishes browser fixtures, local services and operator evidence.
 
-## MVP acceptance
+## OSS Railway Readiness Checklist
+
+Use [the acceptance runner](scripts/mvp-acceptance.sh) with the prerequisites
+and evidence requirements in [MVP acceptance](docs/mvp-acceptance.md).
+Start with `bash scripts/mvp-acceptance.sh local-gate`.
+
+- Compare dashboard, API and CLI results with `surface-agreement`.
+- Install the packaged PostgreSQL template and test a real deployment
+  through HTTPS with `package-template`, `human-domain` and `real-app`.
+- Inspect the audit trail with `audit`. The `backup` mode checks plans and
+  metadata. Complete the separate [off-host restore drill](docs/runbooks/backup-restore.md).
 
 The target is a fresh VM serving a real application over HTTPS through
 restart, failed rollout, rollback and off-host restore. A successful local
@@ -107,8 +117,8 @@ make release-check
 ```
 
 See [developer setup](docs/contributing/dev-setup.md) for prerequisites.
-Run `make web-embed` before `make build-server` to include the console. The Debian build requires a
-clean detached Git checkout and a Linux packaging toolchain. See the
+Run `make web-embed` before `make build-server` to include the console.
+The Debian build requires a clean detached Git checkout and a Linux packaging toolchain. See the
 [engineering case study](docs/CASE-STUDY.md) for implementation decisions
 and measured results.
 
