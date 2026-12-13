@@ -1,7 +1,8 @@
 # Advertised feature verification
 
 Initial audit: 2026-10-25; implementation and local verification follow-up:
-2026-10-27. This ledger covers the capability claims in the
+2026-10-27. Candidate coverage reviewed 2026-12-12 from `b2d3f4b`.
+This ledger covers the capability claims in the
 [README](../README.md), the console, and the
 [MVP acceptance contract](mvp-acceptance.md). It is a coverage map, not a
 declaration that every feature has passed an installed end-to-end drill.
@@ -178,8 +179,12 @@ commit-bound evidence.
   the PostgreSQL browser lane exercises real two-kind variable/runtime draft
   persistence, review, apply-only, and configuration compare-and-swap.
   A completed apply does not mean the subsequent rollout succeeded; read
-  aggregate/per-service operation progress. Direct CLI Apply & Deploy and
-  operation-group commands remain `MID-107`.
+  aggregate/per-service operation progress. [CLI tests](../cmd/midnight/operation_group_test.go)
+  exercise human-session requests, conditional writes, idempotency, partial
+  results, output, response identity and timeouts against an HTTP double.
+  [PostgreSQL tests](../internal/api/environment_apply_deploy_integration_test.go)
+  cover stale draft revisions across transitions. A real browser observing
+  a worker-backed combined rollout remains separate work.
 - **Usage and limits.** Metering/admission tests and PostgreSQL integrations
   cover replay-safe evidence, coverage gaps, reservations, and denial.
   The real browser verifies the human-session requirement in developer mode;
@@ -246,7 +251,7 @@ go test ./... -race -count=1
 npm --prefix web-next ci
 npm --prefix web-next run test:e2e:install
 npm --prefix web-next run test:gate0
-(cd web-next && npx playwright test --config playwright.postgres.config.ts)
+npm --prefix web-next run test:e2e:postgres
 bash scripts/mvp-acceptance_test.sh
 bash scripts/ci/integration-gate.sh
 bash scripts/ci/live-runtime-gate.sh

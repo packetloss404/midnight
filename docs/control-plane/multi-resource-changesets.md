@@ -47,9 +47,12 @@ Workers remain the authority for build, runtime, health, and promotion results.
 document and replaces that environment's active changeset using the same
 revision and idempotency contract as `PUT .../changeset`. It returns the
 durable changeset review; it does not apply it. The CLI prints the revision and
-requires a separate explicit transition command. The current CLI exposes
-apply-only; the console and API expose the primary Apply & Deploy transition,
-with CLI parity tracked as `MID-107`.
+requires a separate explicit transition command. Use `midnight changeset
+apply` for desired state only or `midnight changeset apply-and-deploy`
+to include deployment intake. Both require the reviewed draft revision and
+an explicit idempotency key. Check `midnight operation-group get` for rollout
+progress. See [revision semantics](environment-changesets.md#decision) before
+retrying after a conflict or upgrade.
 
 The file format uses stable project, environment, service, and resource IDs so
 the server never guesses a tenant scope from a display name. A generated

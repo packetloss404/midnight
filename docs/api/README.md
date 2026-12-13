@@ -126,9 +126,16 @@ revision.
 
 `POST .../changeset/apply` remains the explicit apply-only transition and does
 not create deployment work. The generated Go client exposes Apply & Deploy and
-operation-group reads. The CLI currently exposes changeset review, validate,
-apply-only, and discard; direct wrappers for the combined transition and group
-read are tracked as `MID-107`.
+operation-group reads. With a human session, use `midnight changeset
+apply-and-deploy` and `midnight operation-group get`. The [CLI examples](../../cmd/midnight/README.md#reviewed-environment-changes)
+show exact retries and how to check group and per-service outcomes.
+
+Use the current draft revision for conditional requests. `expected_revision:
+0` creates a draft only when there is no active draft. New PostgreSQL drafts
+advance beyond earlier revisions in that environment. Refresh a draft after
+upgrading, even when it was already open. The server can raise the reported
+revision to avoid a collision with an earlier draft. Historical idempotency
+responses retain their original revision.
 
 ## Tenant variable contract
 

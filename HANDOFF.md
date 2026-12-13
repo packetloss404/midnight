@@ -13,11 +13,22 @@ the only ordered unfinished-work queue.
 
 ## Current checkpoint
 
-Reconciled on 2026-09-25 against repository commit `4e802df`, the installed
-`8ad2845` package, the committed September 5 install/deployment reports, and
-the live domain observations in
-`docs/research/installed-vps-verification-2026-09-24.md` and
-`docs/research/cloudflare-wildcard-tls-verification-2026-09-25.md`.
+On 2026-12-12 the source review started from `b2d3f4b`. The proposed first
+public prerelease, `v0.1.0-alpha.1`, has no published artifacts yet. Review
+the [release gates](docs/release-verify.md) before tagging. The candidate
+adds CLI Apply & Deploy, prevents reuse of historical draft revisions,
+updates dependencies and changes console loading. Refresh active changesets
+after upgrade. No new SQL migration is required for these changes.
+
+Hosted Actions run against the public repository. Get CODEOWNERS review,
+satisfy protected `main` and obtain two approvals for security-sensitive
+changes. Recheck the exact merged commit. Provision and verify signing trust
+and the approved npm name before a tag triggers publication.
+
+## Historical installed evidence
+
+The September 2026 reports below document older artifacts. They do not
+establish the candidate's installation, health or recovery behavior.
 
 - Repository schema: 72 migrations (`0001`-`0072`), including durable instance
   domain settings.
@@ -28,7 +39,7 @@ the live domain observations in
   CLI `admin reset-password` and the console Emergency recovery panel use
   explicit operator authority, preserve or replace TOTP, and revoke sessions.
 - CLI registration for that recovery command landed in `a580043`, merged by
-  `f0c132c`; the current package exposes its help and validation path.
+  `f0c132c`; the observed package exposed its help and validation path.
 - The September 5 fresh-install report (`MID-116`, commit `b9ae643`) records
   schema 71, both doctor profiles without fatal failures, six active units,
   console/API responses, and first-administrator setup.
@@ -63,13 +74,10 @@ commit and environment on which they ran.
 
 ## Next work
 
-Follow [`BACKLOG.md`](BACKLOG.md) in order and skip only `OPERATOR` work whose
-external input is unavailable.
-
-The next repository-owned item is `MID-107`: add CLI commands for changeset
-Apply & Deploy and operation-group reads. Command help now exposes the shared
-legacy flag definitions; do not reopen that completed work. The combined
-transition and group read still require the console or API.
+Use the [backlog](BACKLOG.md) for priorities and exit criteria. Start with
+`MID-010` for the signed prerelease. In parallel, address immutable action
+references and browser coverage for the combined deployment path.
+`MID-107` now has CLI contract tests in `cmd/midnight/operation_group_test.go`.
 
 The nearest operator evidence is:
 
@@ -80,7 +88,7 @@ The nearest operator evidence is:
 - `MID-111`: retain the exact BuildKit socket survival/source-build proof
   across a server restart; the packaging fixes are already committed;
 - `MID-004`: product-level off-host backup, destruction, restore, and readback;
-- `MID-010`/`MID-105`: hosted release controls and package-channel setup;
+- `MID-010`/`MID-105`: signing trust and package-channel setup;
 - `MID-108`: independent human Gate 9F re-score of the reviewed configuration
   journey.
 
@@ -98,7 +106,7 @@ Do not convert operator gates into fixtures or close them with local tests.
 | Console | Environment Grid/Map, compact service state, serving-versus-rollout distinction, Changes separate from Activity, searchable Configure/Add Resource flows, command palette, responsive and accessibility coverage |
 | GitHub | Workspace-bound App setup, repository grants, canonical service links, signed durable webhook intake, revocation-safe worker checkout, PR previews, and durable status delivery machinery; installed private-repository proof remains open |
 | Runtime | Single-host Docker scheduler, BuildKit/Railpack or Dockerfile build path, local registry, private service DNS, Traefik file-provider routing, runtime observations, and structured logs/metrics |
-| Public domains | Administrator-configured root, console, and generated-app namespace; branded public console-host landing page; generated and ownership-verified custom service domains; live Cloudflare wildcard DNS and edge-terminated HTTPS for the operator-owned apps domain |
+| Public domains | Administrator-configured root, console, and generated-app namespace; branded public console-host landing page; generated and ownership-verified custom service domains; historical Cloudflare wildcard DNS and edge-terminated HTTPS evidence |
 | Storage and recovery | Durable volume, backup, restore-plan, monitor, incident, and audit stores; product-level off-host destructive-restore proof remains open |
 | Templates | Runtime-backed PostgreSQL, Redis, MySQL, and MongoDB single-node templates plus reviewed local community forks |
 | AI/MCP | Provider-abstracted agent dock, tool-use loop, failure diagnosis, and authenticated MCP surface with mutation policy and budgets |
@@ -158,17 +166,19 @@ documentation map and [`docs/archive/README.md`](docs/archive/README.md) for his
 
 ## Build and verification
 
+Use Go 1.26.12, Node.js 22 and npm 10 or newer. See
+[developer setup](docs/contributing/dev-setup.md) for the local stack and
+[feature verification](docs/feature-verification.md#reproduce-the-checks)
+for browser and PostgreSQL prerequisites.
+
 ```sh
-go build ./...
-go test ./...
+make build
+make test
 make lint
 make api-contract-check
-
-cd web-next
-npm ci
-npm test
-npm run build
-npx playwright test
+npm --prefix web-next ci
+npm --prefix web-next run test:e2e:install
+npm --prefix web-next run test:gate0
 ```
 
 Use the narrower test set while iterating, but run verification proportional to
@@ -214,9 +224,10 @@ midnight deploy events --operation-id op_...
 midnight deploy logs --operation-id op_...
 ```
 
-The CLI currently exposes `changeset get|validate|apply|discard`. The console
-or API is required for the combined Apply & Deploy transition until `MID-107`
-lands.
+With a human session, review `midnight changeset get` and validate the
+exact draft revision. Choose `changeset apply` for desired state alone or
+`changeset apply-and-deploy` to queue the rollout. Read `operation-group get`
+for current progress. See the [CLI retry and output examples](cmd/midnight/README.md#reviewed-environment-changes).
 
 ## Git workflow
 
