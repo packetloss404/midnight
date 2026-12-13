@@ -27,7 +27,7 @@ import {
   useNavigate,
   useRouterState,
 } from "@tanstack/react-router";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, type ReactNode } from "react";
 import { useAuth } from "@/auth/AuthProvider";
 import { AppShell } from "@/components/AppShell";
 import { AppSidebar } from "@/components/AppSidebar";
@@ -36,6 +36,7 @@ import { ProjectNav } from "@/components/ProjectNav";
 import { InvitationAcceptance } from "@/components/panels/invitations/InvitationAcceptance";
 import { CommandPalette } from "@/components/CommandPalette";
 import type { AgentRouteContext } from "@/components/AgentPanel";
+import { setAgentDockCollapsed } from "@/components/AgentPanel/agent-dock-state";
 import { useEnvironments, useIdentityWorkspaces, useProjects } from "@/api/hooks";
 import type { Project } from "@/api/client";
 import {
@@ -225,13 +226,29 @@ function RootLayout() {
     ? decodeURIComponent(servicePathMatch[1])
     : search.service;
 
+  // Select the inspector when the shell enters a service scope. Waiting for
+  // the lazy canvas to mount would undo a later click on Open agent. Service
+  // filters on the deployments and observability pages are not inspectors.
+  const inspectorServiceId =
+    servicePathMatch || /^\/projects\/[^/]+\/?$/.test(pathname)
+      ? serviceId
+      : undefined;
+  useLayoutEffect(() => {
+    if (inspectorServiceId) setAgentDockCollapsed(true);
+  }, [projectId, environmentId, inspectorServiceId]);
+
   const projectsQ = useProjects();
-  const agentAvailable = isAgentRouteAvailable(
-    auth.operatorFeaturesAvailable,
-    auth.state.status === "human",
-    projectId,
-    projectsQ.data,
-  );
+  // A service deep link can arrive before its default environment. Mounting
+  // chat with a temporary null scope would overwrite the saved selection and
+  // discard any input when the router commits the resolved environment.
+  const agentAvailable =
+    (!inspectorServiceId || Boolean(environmentId)) &&
+    isAgentRouteAvailable(
+      auth.operatorFeaturesAvailable,
+      auth.state.status === "human",
+      projectId,
+      projectsQ.data,
+    );
   const environmentsQ = useEnvironments(projectId);
   const defaultEnvironmentId = selectDefaultEnvironmentId(environmentsQ.data);
 
@@ -385,6 +402,7 @@ function RootLayout() {
       )}
       {auth.operatorFeaturesAvailable ? (
         <CommandPalette
+          agentAvailable={agentAvailable}
           navigate={navigate}
           context={{
             projectId: comparingEnvironments ? undefined : projectId,

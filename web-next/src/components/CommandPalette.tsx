@@ -50,6 +50,7 @@ export interface CommandPaletteProps {
   navigate: NavigateFn;
   /** Current route context (project / service / env) for scoped actions. */
   context?: CommandPaletteContext;
+  agentAvailable?: boolean;
   /**
    * Open the agent dock. Defaults to un-collapsing the shared dock so the
    * palette can "ask agent" without the caller wiring anything.
@@ -74,6 +75,7 @@ type Command = {
 export function CommandPalette({
   navigate,
   context,
+  agentAvailable = true,
   onAskAgent,
   open: controlledOpen,
   onOpenChange,
@@ -437,10 +439,12 @@ export function CommandPalette({
       );
     }
 
-    add("agent.ask", () => {
+    if (agentAvailable) {
+      add("agent.ask", () => {
         askAgent();
         close();
       });
+    }
 
     // Jump to service (current project scope).
     for (const svc of services.data ?? []) {
@@ -494,6 +498,7 @@ export function CommandPalette({
 	actionAccess.isPending,
 	humanSession,
     goService,
+    agentAvailable,
     askAgent,
     navigate,
     close,

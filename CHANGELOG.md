@@ -31,6 +31,8 @@ package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
 - The local dashboard profile uses the Compose API. Disk-served consoles
   pick up a completed build, return 404 for missing chunks and keep filesystem
   paths out of public errors.
+- Opening chat while a service workspace loads no longer lets the inspector
+  close it when the deferred page arrives.
 - Draft actions and review menus remain reachable on small screens. Project
   navigation and keyboard hints stay legible in the service inspector.
 

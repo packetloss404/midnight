@@ -34,6 +34,16 @@ vi.mock("@/components/panels/deployments/authority", () => ({
 }));
 
 describe("CommandPalette navigation shortcuts", () => {
+  it("offers agent chat only when its route context is ready", () => {
+    const navigate = vi.fn();
+    const { rerender } = render(
+      <CommandPalette navigate={navigate as never} open agentAvailable={false} />,
+    );
+    expect(screen.queryByText("Ask the agent")).not.toBeInTheDocument();
+    rerender(<CommandPalette navigate={navigate as never} open agentAvailable />);
+    expect(screen.getByText("Ask the agent")).toBeInTheDocument();
+  });
+
   it("routes service G sequences and Add Resource to the canonical workspace URLs", () => {
     const navigate = vi.fn();
     render(

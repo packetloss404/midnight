@@ -92,8 +92,8 @@ For the console, we compared production builds before and after the
 [route split](../web-next/src/routes/routes.tsx) with Vite 6.4.6 and the same
 dependency updates. Run `npm --prefix web-next run build` and compare the
 gzip sizes of JavaScript referenced by `web-next/dist/index.html`. The
-paired result isolates the route change. After subsequent documentation
-edits the initial total was 161.88 kB gzip. The project canvas and other
+paired result isolates the route change. After follow-up fixes the initial
+total was about 162 kB gzip. The project canvas and other
 deferred pages still cost bytes on first visit.
 Neither experiment measures wall-clock latency.
 
@@ -102,7 +102,10 @@ Neither experiment measures wall-clock latency.
 - A clickable button can still obscure its neighbor. [Chromium tests](../web-next/e2e/product-tour.e2e.ts)
   open the draft menu at narrow widths and check that the actions fit on screen.
   The [inspector tests](../web-next/e2e/service-inspector.e2e.ts) cover focus,
-  deep links and desktop shortcut wrapping.
+  deep links and desktop shortcut wrapping. Delaying the service canvas
+  also reproduced a lost chat draft. A late mount selected the inspector
+  over a newly opened chat. The routing shell now selects the inspector
+  before interaction, leaving later panel choices to the user.
 - A file with a signature-like name can be empty. The [Debian verifier](../tools/release-verify/debian.go)
   checks a GPG signature against a reviewed fingerprint and matches the
   package bytes against authenticated checksums. The
