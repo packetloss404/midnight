@@ -592,6 +592,45 @@ to your terminal using the same scoped credential. `--detach` returns
 immediately after queueing. Upload and event-stream requests refuse redirects
 so bearer credentials are never forwarded to another location.
 
+### When a deploy fails
+
+A failed or canceled deploy exits `1` and reports, on stderr, the operation
+id, the reason the server recorded and the commands that show more:
+
+```
+midnight up: deploy failed (operation op_abc)
+midnight up: reason: BUILD_FAILED: step 3 exited 1
+midnight up: inspect with `midnight deploy status --operation-id op_abc` and `midnight deploy logs --operation-id op_abc`
+```
+
+The reason has your credential removed and terminal control sequences
+neutralized. If the operation can't be read (for example, a credential that
+may follow events but not read operations), the report says so and still
+gives the commands. If no reason was recorded, it says that instead.
+
+### Machine output
+
+With `-o json`, `-o jsonl` or `-o name` (or `-q`), stdout carries only the
+result and every progress line goes to stderr. `name` prints the operation
+id. The JSON document has stable fields:
+
+```jsonc
+{
+  "operation_id": "op_abc",
+  "deployment_id": "dep_abc",
+  "state": "FAILED",              // QUEUED with --detach, SUCCEEDED, FAILED,
+                                  // CANCELED, the running state if --timeout
+                                  // ends the follow, or UNKNOWN
+  "failure_code": "BUILD_FAILED", // only when recorded
+  "failure_reason": "step 3 exited 1",
+  "status_command": "midnight deploy status --operation-id op_abc",
+  "logs_command": "midnight deploy logs --operation-id op_abc"
+}
+```
+
+The exit code still reports the outcome, so scripts can branch on it and read
+the document for the details.
+
 ## Ignore patterns
 
 The packager honours, in order:

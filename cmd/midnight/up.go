@@ -53,6 +53,13 @@ func runUp(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "usage: midnight up [--service-id SLUG_OR_ID] [--environment-id ENV_ID] [--message TEXT] [--idempotency-key KEY] [--detach]")
 		return 64
 	}
+	// Under a machine format stdout carries only the final result document;
+	// progress and event messages go to stderr.
+	output := cliOutputSelectionFor(stdout, false).format
+	progress := stdout
+	if output != "table" {
+		progress = stderr
+	}
 	envOverrideSupplied := flagSupplied(fs, flagEnvironmentID)
 	serviceOverrideSupplied := flagSupplied(fs, flagServiceID)
 	idempotencyKeySupplied := flagSupplied(fs, "idempotency-key")
@@ -147,7 +154,7 @@ func runUp(args []string, stdout, stderr io.Writer) int {
 			)
 			return 1
 		}
-		match, err := pickService(services, serviceSelection, stdout, stderr)
+		match, err := pickService(services, serviceSelection, progress, stderr)
 		if err != nil {
 			fmt.Fprintf(stderr, "midnight up: %s\n", err)
 			return 1
@@ -170,7 +177,7 @@ func runUp(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	fmt.Fprintf(stdout, "midnight up: packaging %s\n", cwd)
+	fmt.Fprintf(progress, "midnight up: packaging %s\n", cwd)
 	tmp, err := os.CreateTemp("", "midnight-up-*.tar.gz")
 	if err != nil {
 		fmt.Fprintf(stderr, "midnight up: %s\n", err)
@@ -198,7 +205,7 @@ func runUp(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "midnight up: %s\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "midnight up: %d files, %s gzipped, uploading...\n", stats.Files, humanBytes(stats.BytesGzipped))
+	fmt.Fprintf(progress, "midnight up: %d files, %s gzipped, uploading...\n", stats.Files, humanBytes(stats.BytesGzipped))
 
 	idempotencyKey := *f.explicitIdempotencyKey
 	archiveDigest := fmt.Sprintf("sha256:%x", archiveHasher.Sum(nil))
@@ -261,20 +268,70 @@ func runUp(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	operationID, err := decodeUpAcceptedResponse(body, token)
+	operationID, deploymentID, err := decodeUpAcceptedResponse(body, token)
 	if err != nil {
 		fmt.Fprintf(stderr, "midnight up: invalid accepted response envelope: %s\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "midnight up: queued operation %s\n", operationID)
-	fmt.Fprintf(stdout, "midnight up: follow tenant-safe events with `midnight deploy events --operation-id %s`\n", operationID)
-	if *f.detach {
-		return 0
+	fmt.Fprintf(progress, "midnight up: queued operation %s\n", operationID)
+	fmt.Fprintf(progress, "midnight up: follow tenant-safe events with `midnight deploy events --operation-id %s`\n", operationID)
+	result := upResult{OperationID: operationID, DeploymentID: deploymentID, State: "QUEUED"}
+	exit := 0
+	if !*f.detach {
+		outcome := followOperation(base, token, operationID, "midnight up", "deploy", cliFollowWindow(stdout), progress, stderr)
+		exit = outcome.exit
+		result.State = outcome.state
+		if result.State == "" {
+			result.State = "UNKNOWN"
+		}
+		if outcome.failure.ReadErr == nil {
+			result.FailureCode = sanitizedOperationText(outcome.failure.Code, token)
+			result.FailureReason = sanitizedOperationText(outcome.failure.Reason, token)
+		}
 	}
-	if code := streamOperationEvents(base, token, operationID, stdout, stderr); code != 0 {
-		return code
+	if output != "table" {
+		if err := writeUpResult(stdout, output, result); err != nil {
+			fmt.Fprintf(stderr, "midnight up: %s\n", err)
+			return 1
+		}
 	}
-	return 0
+	return exit
+}
+
+// upResult is `midnight up`'s machine-readable result. Its fields are
+// stable: state is QUEUED (with --detach), SUCCEEDED, FAILED, CANCELED,
+// the still-running state when the follow window ends, or UNKNOWN when the
+// operation could not be read. The process exit code still reports
+// failure; this document says what failed and where to look.
+type upResult struct {
+	OperationID   string `json:"operation_id"`
+	DeploymentID  string `json:"deployment_id"`
+	State         string `json:"state"`
+	FailureCode   string `json:"failure_code,omitempty"`
+	FailureReason string `json:"failure_reason,omitempty"`
+	StatusCommand string `json:"status_command"`
+	LogsCommand   string `json:"logs_command"`
+}
+
+func writeUpResult(stdout io.Writer, format string, result upResult) error {
+	result.StatusCommand = "midnight deploy status --operation-id " + result.OperationID
+	result.LogsCommand = "midnight deploy logs --operation-id " + result.OperationID
+	var payload []byte
+	var err error
+	switch format {
+	case "name":
+		_, err = fmt.Fprintln(stdout, result.OperationID)
+		return err
+	case "jsonl":
+		payload, err = json.Marshal(result)
+	default:
+		payload, err = json.MarshalIndent(result, "", "  ")
+	}
+	if err != nil {
+		return err
+	}
+	_, err = stdout.Write(append(payload, '\n'))
+	return err
 }
 
 type upFlags struct {
@@ -316,58 +373,58 @@ func upRetryAfterHint(response *http.Response) string {
 	return fmt.Sprintf(" (retry after %ds)", seconds)
 }
 
-func decodeUpAcceptedResponse(body []byte, token string) (string, error) {
+func decodeUpAcceptedResponse(body []byte, token string) (string, string, error) {
 	var response struct {
 		OperationID  string          `json:"operation_id"`
 		Operation    json.RawMessage `json:"operation"`
 		DeploymentID string          `json:"deployment_id"`
 	}
 	if err := json.Unmarshal(body, &response); err != nil {
-		return "", fmt.Errorf("decode response: %w", err)
+		return "", "", fmt.Errorf("decode response: %w", err)
 	}
 
 	operationID := strings.TrimSpace(response.OperationID)
 	if operationID == "" {
-		return "", errors.New("operation_id is required")
+		return "", "", errors.New("operation_id is required")
 	}
 	if operationID != response.OperationID {
-		return "", errors.New("operation_id must not contain surrounding whitespace")
+		return "", "", errors.New("operation_id must not contain surrounding whitespace")
 	}
 	if err := validateUpRequestValue("operation_id", operationID, true, maxUpResourceIDBytes); err != nil {
-		return "", err
+		return "", "", err
 	}
 
 	deploymentID := strings.TrimSpace(response.DeploymentID)
 	if deploymentID == "" {
-		return "", errors.New("deployment_id is required")
+		return "", "", errors.New("deployment_id is required")
 	}
 	if deploymentID != response.DeploymentID {
-		return "", errors.New("deployment_id must not contain surrounding whitespace")
+		return "", "", errors.New("deployment_id must not contain surrounding whitespace")
 	}
 	if err := validateUpRequestValue("deployment_id", deploymentID, true, maxUpResourceIDBytes); err != nil {
-		return "", err
+		return "", "", err
 	}
 
 	rawOperation := strings.TrimSpace(string(response.Operation))
 	if rawOperation == "" || !strings.HasPrefix(rawOperation, "{") {
-		return "", errors.New("operation object is required")
+		return "", "", errors.New("operation object is required")
 	}
 	var operation struct {
 		ID string `json:"id"`
 	}
 	if err := json.Unmarshal(response.Operation, &operation); err != nil {
-		return "", errors.New("operation must be an object")
+		return "", "", errors.New("operation must be an object")
 	}
 	if operation.ID == "" || operation.ID != operationID {
-		return "", errors.New("operation.id must equal operation_id")
+		return "", "", errors.New("operation.id must equal operation_id")
 	}
 
 	if trimmedToken := strings.TrimSpace(token); trimmedToken != "" &&
 		(strings.Contains(operationID, trimmedToken) ||
 			strings.Contains(deploymentID, trimmedToken)) {
-		return "", errors.New("response identifiers are invalid")
+		return "", "", errors.New("response identifiers are invalid")
 	}
-	return operationID, nil
+	return operationID, deploymentID, nil
 }
 
 func validateUpCredentialAuthority(credentials cliconfig.Credentials) error {
@@ -920,25 +977,70 @@ func streamOperationEventsForCommand(
 	stdout,
 	stderr io.Writer,
 ) int {
+	return followOperation(apiBase, token, operationID, command, subject, cliFollowWindow(stdout), stdout, stderr).exit
+}
+
+// cliFollowWindow is how long a command follows an operation: the global
+// --timeout when set, otherwise cliStreamFollowMaxDuration.
+func cliFollowWindow(stdout io.Writer) time.Duration {
+	if wrapped, ok := stdout.(*cliOutputWriter); ok && wrapped.execution != nil && wrapped.execution.Options.Timeout > 0 {
+		return wrapped.execution.Options.Timeout
+	}
+	return cliStreamFollowMaxDuration
+}
+
+// operationOutcome is how following an operation ended. state is the last
+// state observed (terminal, or still running when the follow window ended);
+// it is empty when the operation could not be read at all.
+type operationOutcome struct {
+	exit    int
+	state   string
+	failure operationFailure
+}
+
+// followOperation streams an operation's events to progress until it ends
+// or the window elapses. A failed or canceled operation is reported on
+// stderr with its recorded reason and the commands that show more.
+func followOperation(
+	apiBase,
+	token,
+	operationID,
+	command,
+	subject string,
+	window time.Duration,
+	progress,
+	stderr io.Writer,
+) operationOutcome {
 	operationID = strings.TrimSpace(operationID)
 	if err := validateUpRequestValue("operation id", operationID, true, maxUpResourceIDBytes); err != nil {
 		fmt.Fprintf(stderr, "%s: %s\n", command, err)
-		return 1
-	}
-	window := cliStreamFollowMaxDuration
-	if wrapped, ok := stdout.(*cliOutputWriter); ok && wrapped.execution != nil && wrapped.execution.Options.Timeout > 0 {
-		window = wrapped.execution.Options.Timeout
+		return operationOutcome{exit: 1}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), window)
 	defer cancel()
 	followHint := fmt.Sprintf("follow with `midnight deploy events --operation-id %s`", operationID)
+	finish := func(state string) operationOutcome {
+		switch state {
+		case "SUCCEEDED":
+			fmt.Fprintf(progress, "%s: %s succeeded\n", command, subject)
+			return operationOutcome{exit: 0, state: state}
+		case "FAILED", "CANCELED":
+			failure := describeOperationFailure(apiBase, token, operationID)
+			reportOperationFailure(stderr, command, subject, operationID, state, token, failure)
+			return operationOutcome{exit: 1, state: state, failure: failure}
+		}
+		return operationOutcome{exit: 1, state: state}
+	}
 
 	var after int64
 	var lastHint string
 	for {
-		result := streamOperationEventsOnce(ctx, apiBase, token, operationID, after, command, subject, stdout, stderr)
+		result := streamOperationEventsOnce(ctx, apiBase, token, operationID, after, command, subject, progress, stderr)
 		if result.terminal {
-			return result.code
+			if result.lastState != "" {
+				return finish(result.lastState)
+			}
+			return operationOutcome{exit: result.code}
 		}
 		if result.lastSequence > after {
 			after = result.lastSequence
@@ -950,22 +1052,15 @@ func streamOperationEventsForCommand(
 				detail += fmt.Sprintf(" (last state=%s)", result.lastState)
 			}
 			fmt.Fprintf(stderr, "%s: %s; could not confirm the operation state: %s\n", command, detail, err)
-			return 1
+			return operationOutcome{exit: 1, state: result.lastState}
 		}
 		switch state {
-		case "SUCCEEDED":
-			fmt.Fprintf(stdout, "%s: %s succeeded\n", command, subject)
-			return 0
-		case "FAILED":
-			fmt.Fprintf(stderr, "%s: %s failed\n", command, subject)
-			return 1
-		case "CANCELED":
-			fmt.Fprintf(stderr, "%s: %s canceled\n", command, subject)
-			return 1
+		case "SUCCEEDED", "FAILED", "CANCELED":
+			return finish(state)
 		}
 		if ctx.Err() != nil {
 			fmt.Fprintf(stderr, "%s: operation %s is still %s after %s; %s\n", command, operationID, state, window, followHint)
-			return 0
+			return operationOutcome{exit: 0, state: state}
 		}
 		if hint := result.reason + state; hint != lastHint {
 			// Print once per distinct interruption so a server that closes
@@ -1057,15 +1152,10 @@ func streamOperationEventsOnce(
 		if state, ok := event["state"].(string); ok {
 			result.lastState = state
 			switch state {
-			case "SUCCEEDED":
-				fmt.Fprintf(stdout, "%s: %s succeeded\n", command, subject)
-				return failed(0)
-			case "FAILED":
-				fmt.Fprintf(stderr, "%s: %s failed\n", command, subject)
-				return failed(1)
-			case "CANCELED":
-				fmt.Fprintf(stderr, "%s: %s canceled\n", command, subject)
-				return failed(1)
+			case "SUCCEEDED", "FAILED", "CANCELED":
+				// The caller reports the outcome, with the failure reason.
+				result.terminal = true
+				return result
 			}
 		}
 	}
@@ -1087,6 +1177,20 @@ func streamOperationEventsOnce(
 // fetchOperationState reads the operation's current state over REST so a
 // quiet or interrupted event stream is never mistaken for a failed deploy.
 func fetchOperationState(apiBase, token, operationID string) (string, error) {
+	operation, err := fetchOperation(apiBase, token, operationID)
+	if err != nil {
+		return "", err
+	}
+	return operation.State, nil
+}
+
+type cliOperationRecord struct {
+	State  string
+	Code   string
+	Reason string
+}
+
+func fetchOperation(apiBase, token, operationID string) (cliOperationRecord, error) {
 	req, err := http.NewRequestWithContext(
 		context.Background(),
 		http.MethodGet,
@@ -1094,7 +1198,7 @@ func fetchOperationState(apiBase, token, operationID string) (string, error) {
 		nil,
 	)
 	if err != nil {
-		return "", err
+		return cliOperationRecord{}, err
 	}
 	if strings.TrimSpace(token) != "" {
 		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(token))
@@ -1102,20 +1206,76 @@ func fetchOperationState(apiBase, token, operationID string) (string, error) {
 	req.Header.Set("Accept", "application/json")
 	res, body, err := executeCLIRequest(authHTTPClient, req, maxCLIResponseBytes)
 	if err != nil {
-		return "", err
+		return cliOperationRecord{}, err
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return "", apiStatusError(http.MethodGet, req.URL.RequestURI(), res.Status, body)
+		return cliOperationRecord{}, apiStatusError(http.MethodGet, req.URL.RequestURI(), res.Status, body)
 	}
 	var operation struct {
-		State string `json:"state"`
+		State  string `json:"state"`
+		Code   string `json:"code"`
+		Reason string `json:"reason"`
 	}
 	if err := json.Unmarshal(body, &operation); err != nil {
-		return "", fmt.Errorf("decode operation: %w", err)
+		return cliOperationRecord{}, fmt.Errorf("decode operation: %w", err)
 	}
 	state := strings.ToUpper(strings.TrimSpace(operation.State))
 	if state == "" {
-		return "", errors.New("operation response has no state")
+		return cliOperationRecord{}, errors.New("operation response has no state")
 	}
-	return state, nil
+	return cliOperationRecord{
+		State:  state,
+		Code:   strings.TrimSpace(operation.Code),
+		Reason: strings.TrimSpace(operation.Reason),
+	}, nil
+}
+
+// operationFailure is the recorded cause of a failed or canceled operation.
+// ReadErr is set when the operation could not be read, for example because
+// the caller may follow events but not read the operation itself.
+type operationFailure struct {
+	Code    string
+	Reason  string
+	ReadErr error
+}
+
+func describeOperationFailure(apiBase, token, operationID string) operationFailure {
+	operation, err := fetchOperation(apiBase, token, operationID)
+	if err != nil {
+		return operationFailure{ReadErr: err}
+	}
+	return operationFailure{Code: operation.Code, Reason: operation.Reason}
+}
+
+// sanitizedOperationText makes server-recorded failure text safe to print:
+// the caller's own credential is removed, terminal control sequences are
+// neutralized, and the text is bounded.
+func sanitizedOperationText(value, token string) string {
+	return safeHTTPText(redactUpCredential(strings.TrimSpace(value), token))
+}
+
+// reportOperationFailure tells the user what failed, why when the server
+// recorded a reason, and exactly which commands show more. It never leaves
+// a failure without an operation id and a next step.
+func reportOperationFailure(stderr io.Writer, command, subject, operationID, state, token string, failure operationFailure) {
+	verb := "failed"
+	if state == "CANCELED" {
+		verb = "canceled"
+	}
+	fmt.Fprintf(stderr, "%s: %s %s (operation %s)\n", command, subject, verb, operationID)
+	code := sanitizedOperationText(failure.Code, token)
+	reason := sanitizedOperationText(failure.Reason, token)
+	switch {
+	case failure.ReadErr != nil:
+		fmt.Fprintf(stderr, "%s: could not read the failure reason: %s\n", command,
+			sanitizedOperationText(failure.ReadErr.Error(), token))
+	case code != "" && reason != "":
+		fmt.Fprintf(stderr, "%s: reason: %s: %s\n", command, code, reason)
+	case code != "" || reason != "":
+		fmt.Fprintf(stderr, "%s: reason: %s%s\n", command, code, reason)
+	default:
+		fmt.Fprintf(stderr, "%s: no failure reason was recorded\n", command)
+	}
+	fmt.Fprintf(stderr, "%s: inspect with `midnight deploy status --operation-id %s` and `midnight deploy logs --operation-id %s`\n",
+		command, operationID, operationID)
 }
