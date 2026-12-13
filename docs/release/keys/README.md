@@ -20,64 +20,34 @@ published here and on the project website.
 
 ## How operators use this directory
 
-1. **Verify the fingerprint** before trusting any signed `.deb`.
-   If there is no non-comment fingerprint line, STOP: no operator-trusted
-   release key has been published.
+1. Compare the reviewed fingerprint list against the reserved HTTPS
+   location using the [operator verification steps](../../release-verify.md#published-key-fingerprint).
+   Stop if either copy is unavailable, the bytes differ or no active
+   fingerprint is present. The tag workflow compares the website copy.
+   The local verifier relies on the supplied list and does not retrieve
+   the website copy.
+2. Obtain the public certificate independently. Check its full primary
+   fingerprint against the approved record and the active list before
+   importing it into an isolated GPG keyring. A matching
+   `REVOKED-<fingerprint>.txt` in this directory invalidates trust even
+   if the list still contains that fingerprint.
+3. Follow [release verification](../../release-verify.md#verify-the-alpha-release-end-to-end).
+   The [local verifier](../../../tools/release-verify/debian.go) checks
+   the OpenPGP signature on the matching `.changes`, the signer against
+   the local list and adjacent revocations, and the Debian version and
+   package digests. Treat any verification error as a stop condition.
+   Check the command exit status. Diagnostics are plain text and do not
+   provide a stable typed failure code.
 
-   Operators MUST verify the in-repo and remote (project website)
-   copies match:
+## Publication and custody
 
-   ```bash
-   diff <(curl -fsSL https://deployatmidnight.com/release/keys/midnight-release-fingerprint.txt) \
-        docs/release/keys/midnight-release-fingerprint.txt && echo "fingerprints match"
-   ```
-
-   If the two copies disagree, the verifier emits
-   `RELEASE_FINGERPRINT_MISMATCH`; STOP and engage the security
-   review per `SECURITY.md`.
-
-2. **Receive the public key** into the local GPG keyring using the
-   fingerprint from the active line:
-
-   ```bash
-   fp=$(grep -vE '^(#|[[:space:]]*$)' docs/release/keys/midnight-release-fingerprint.txt | head -1 | awk '{print $2}')
-   test -n "$fp"
-   gpg --keyserver hkps://keys.openpgp.org --recv-keys "$fp"
-   ```
-
-3. **Verify the `.deb`** with `dscverify` and `gpg --verify`:
-
-   ```bash
-   dscverify midnight_<version>_amd64.changes
-   ```
-
-4. **Check for revocation.** Any `REVOKED-<fingerprint>.txt` file in
-   this directory means that fingerprint MUST NOT be trusted, even if
-   it appears in `midnight-release-fingerprint.txt` (a stale entry
-   during an emergency rotation). The verifier emits
-   `RELEASE_REVOKED_KEY` for any artifact signed by a revoked
-   fingerprint.
-
-## Where the remote copy lives
-
-The fingerprint file is also published at:
-
-```
-https://deployatmidnight.com/release/keys/midnight-release-fingerprint.txt
-```
-
-This is the reserved publication path, but the fingerprint resource is not
-published yet. It is not operator-trusted until the project website serves the
-matching reviewed fingerprint and the in-repo file contains the same active
-non-comment value.
-
-The dual-publication contract is the **defense against a single
-point of compromise**: if an attacker pushes to the repo, operators
-catch the discrepancy with a `diff` against the website; if an
-attacker takes over the website, operators catch the discrepancy
-with a `diff` against the cloned repo. Both copies update on
-fingerprint rotation; both must agree at all times outside of an
-in-flight rotation window.
+The website publication path is reserved at
+`https://deployatmidnight.com/release/keys/midnight-release-fingerprint.txt`.
+Publish matching reviewed copies before a release tag. Configure the public
+certificate in the protected `midnight-release` environment. Keep private
+material and PINs offline. The release manager signs the exact tag build's
+`.changes` after inspecting that build. See the
+[offline handoff](../../release-verify.md#offline-signing-handoff).
 
 ## Lifecycle
 
@@ -112,12 +82,3 @@ Steps 5–9.
 - **Revocation certs without a tombstone tag** — every `REVOKED-*.txt`
   has a corresponding `v*-revoked` tag in the repo; the two land in
   the same commit.
-
-## Cross-references
-
-- [`docs/release-verify.md`](../../release-verify.md) — operator-facing
-  end-to-end verification flow.
-- [`internal/failurecodes/codes.go`](../../../internal/failurecodes/codes.go)
-  — `RELEASE_FINGERPRINT_MISMATCH`, `RELEASE_REVOKED_KEY`.
-- [`docs/error-codes.md`](../../error-codes.md) — operator-facing
-  recovery hints.

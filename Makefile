@@ -2,7 +2,7 @@ RELEASE_EVIDENCE_DIR ?= artifacts/phase0
 RELEASE_EVIDENCE_JSON ?= $(RELEASE_EVIDENCE_DIR)/release-evidence.json
 RELEASE_EVIDENCE_INDEX_JSON ?= $(RELEASE_EVIDENCE_DIR)/release-evidence-index.json
 RELEASE_SUMMARY_JSON ?= $(RELEASE_EVIDENCE_DIR)/release-summary.json
-MIDNIGHT_GO_TOOLCHAIN ?= go1.26.10
+MIDNIGHT_GO_TOOLCHAIN ?= go1.26.12
 
 .PHONY: bootstrap build test format lint supplychain audit phase0-gate phase0-drills release-check ci-local ci-local-test clean-artifacts generate generate-midnightctl generate-midnightctl-check api-contract-check api-v1-graduation-report api-v1-graduation-check adr-index db-integration package-deb-provenance-test package-deb package-deb-sign
 
@@ -111,8 +111,8 @@ adr-index:
 # web-next/.env inputs are refused before the build starts.
 # Produces the installable .deb, host-native dbgsym (.deb on Debian or .ddeb
 # on Ubuntu), .changes, and .buildinfo under ./build/deb/.
-# Skip-version upgrades are blocked by the Depends/Breaks fields on
-# debian/control.
+# Check the installed version and upgrade procedure in deploy/debian/README.md
+# before installation. Package dependencies alone do not validate upgrade paths.
 package-deb-provenance-test:
 	packaging/release/test-debian-package-provenance.sh
 
@@ -128,7 +128,8 @@ package-deb: package-deb-provenance-test
 	fi
 	@set -e; \
 	    trap 'rm -rf debian' EXIT; \
-	    eval "$$(packaging/release/debian-build-metadata.sh .)"; \
+	    metadata="$$(packaging/release/debian-build-metadata.sh .)"; \
+	    eval "$$metadata"; \
 	    package_arch="$$(dpkg-architecture -qDEB_HOST_ARCH)"; \
 	    cp -R deploy/debian debian; \
 	    DEB_BUILD_OPTIONS=nocheck \
@@ -147,12 +148,10 @@ package-deb: package-deb-provenance-test
 	      $(MIDNIGHT_GO_TOOLCHAIN) "$$package_arch"
 	@echo "package-deb: produced complete Debian artifact set in build/deb/"
 
-# package-deb-sign builds AND signs the .deb using the operator's
-# GPG key (env MIDNIGHT_RELEASE_GPG_KEYID). The signing key custody
-# story is documented in agile/handoff/governance/RELEASE_KEY_CUSTODY.md
-# (Agent 4 deliverable). Manual release workflows use the secret
-# COSIGN_KEYID + APT_KEY_ID pair; the local target requires the operator to
-# source those.
+# package-deb-sign builds a new local artifact set and signs the manifests
+# using MIDNIGHT_RELEASE_GPG_KEYID. For public releases, follow the offline
+# handoff in docs/release-verify.md and sign the tag build's original .changes.
+# Never supply private signing material to GitHub or rebuild for that handoff.
 package-deb-sign: package-deb-provenance-test
 	@if [ -z "$(MIDNIGHT_RELEASE_GPG_KEYID)" ]; then \
 	    echo "package-deb-sign: set MIDNIGHT_RELEASE_GPG_KEYID to the signing key id" >&2; \
@@ -165,7 +164,8 @@ package-deb-sign: package-deb-provenance-test
 	fi
 	@set -e; \
 	    trap 'rm -rf debian' EXIT; \
-	    eval "$$(packaging/release/debian-build-metadata.sh .)"; \
+	    metadata="$$(packaging/release/debian-build-metadata.sh .)"; \
+	    eval "$$metadata"; \
 	    package_arch="$$(dpkg-architecture -qDEB_HOST_ARCH)"; \
 	    cp -R deploy/debian debian; \
 	    DEB_BUILD_OPTIONS=nocheck \

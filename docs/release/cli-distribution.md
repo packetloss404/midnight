@@ -13,21 +13,18 @@ distribution checksum manifests with Sigstore on protected tag runs.
 - one npm dispatcher package with exact optional dependencies and no install,
   postinstall, or network lifecycle script.
 
-The generated kit is evidence, not publication. Public package channels remain
-disabled until an operator proves ownership and configures the following
-repository variables:
-
-When publication is enabled, its separate GitHub-hosted job verifies both
-Sigstore bundles and every checksum entry, then sends the exact checksum-bound
-npm tarballs, formula, and Scoop manifest to their channels. It does not
-rebuild or repack those assets after verification.
+Every release tag requires an approved `MIDNIGHT_NPM_PACKAGE` variable
+to build the distribution kit. Package publication remains a separate
+opt-in. When enabled, the GitHub-hosted publication job verifies both
+Sigstore bundles and every checksum entry, then sends the exact npm
+tarballs, formula and Scoop manifest to their channels without repacking.
 
 | Variable | Contract |
 |---|---|
 | `MIDNIGHT_NPM_PACKAGE` | Approved public npm package name. Its five platform package names are formed by appending `-darwin-x64`, `-darwin-arm64`, `-linux-x64`, `-linux-arm64`, and `-win32-x64`. |
 | `MIDNIGHT_HOMEBREW_TAP` | Existing GitHub repository in `owner/homebrew-name` form. The workflow owns only `Formula/midnight.rb`. |
 | `MIDNIGHT_SCOOP_BUCKET` | Existing GitHub repository in `owner/repository` form. The workflow owns only the root `midnight.json`. |
-| `MIDNIGHT_DISTRIBUTION_PUBLISH` | Must remain unset until every prerequisite below passes; set to `true` to enable the post-release publication job. |
+| `MIDNIGHT_DISTRIBUTION_PUBLISH` | Set to `true` after channel setup and before pushing the intended release tag. Leave unset for GitHub-only releases. |
 
 The Homebrew and Scoop repositories use separate least-privilege contents-write
 secrets, `MIDNIGHT_HOMEBREW_TAP_TOKEN` and `MIDNIGHT_SCOOP_BUCKET_TOKEN`.
@@ -43,38 +40,45 @@ short-lived granular token with 2FA bypass, stored temporarily as
 delete the bootstrap secret and revoke the token. Subsequent releases use OIDC
 from the GitHub-hosted `publish-distribution` job.
 
-The source repository is currently private. npm trusted publishing supports the
-OIDC release path, but npm provenance is not generated for private source
-repositories. The packages therefore do not force the provenance setting or
-claim a provenance attestation. If the repository becomes public later, npm's
-trusted-publishing flow generates provenance automatically; no package rewrite
-or `--provenance` flag is required.
+The source repository is public. Verify the generated provenance and registry
+integrity on a real trusted-publisher run before reporting that distribution
+channel as available.
 
 Do not enable publication from a self-hosted runner: npm trusted publishing and
 provenance require a supported cloud-hosted runner. Platform packages publish
 before the dispatcher. Reruns preserve an already-published immutable
-name/version and continue with missing packages.
+name/version only if its SHA-512 integrity matches the signed archive.
+Prereleases use the npm `next` channel.
 
 ## Operator acceptance
 
-Before setting `MIDNIGHT_DISTRIBUTION_PUBLISH=true`:
+### Before the intended tag
 
-1. Complete release-key custody, protected tag controls, and the real signing
-   identity in `MID-010`.
-2. Run `release.yml` by `workflow_dispatch`. It must build the publication kit,
-   pack six npm tarballs, install the runner's native package with
-   `--ignore-scripts`, and
-   prove `midnight version` without publishing.
-3. Review the generated formula and Scoop manifest against the approved tap and
-   bucket. Confirm their URLs and hashes point to the same GitHub Release.
-4. Bootstrap and bind all six npm trusted publishers, then revoke the bootstrap
-   token.
-5. Grant each repository token access to only its one tap or bucket. Protect
-   their default branches and retain review/audit evidence.
-6. Push the protected release tag. Verify the GitHub assets and both Sigstore
-   bundles before accepting the npm, Homebrew, or Scoop update.
-7. On clean hosts, install through each channel and compare `midnight version`
-   with the tag. Retain the package-manager logs and resolved artifact hashes.
+1. Follow [release verification](../release-verify.md#before-tagging) for
+   key custody, protected refs, public certificate and npm name approval.
+   Set `MIDNIGHT_NPM_PACKAGE` even for GitHub-only releases.
+2. Run `release.yml` by `workflow_dispatch`. Confirm the unsigned smoke
+   run packs six npm tarballs, installs the native package with
+   `--ignore-scripts` and checks `midnight version`. Discard these artifacts.
+3. Review the formula and Scoop manifest against the intended release,
+   tap and bucket. Bootstrap and bind all six npm trusted publishers,
+   then revoke the bootstrap token and remove its secret.
+4. Restrict each repository token to its own tap or bucket. Protect
+   their default branches and retain review evidence.
+5. Once all prerequisites pass and the channels are authorized, set
+   `MIDNIGHT_DISTRIBUTION_PUBLISH=true` **before pushing the intended tag**.
+   If prerequisites are missing, leave the variable unset. A later
+   change to the variable does not trigger publication for an earlier tag.
+
+### After the tag build
+
+1. Complete the [offline signing handoff](../release-verify.md#offline-signing-handoff)
+   for the exact tag build. Verify the GitHub release assets and both
+   Sigstore bundles. Check that `publish-distribution` ran successfully
+   before accepting the npm, Homebrew or Scoop updates.
+2. On clean hosts, install through each channel and compare `midnight version`
+   with the tag. Verify npm provenance, package integrity and the published
+   formula and manifest. Retain installation logs and resolved artifact hashes.
 
 No public channel should be documented as available until this clean-host proof
 is complete. The immutable GitHub archive remains the recovery distribution

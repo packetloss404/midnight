@@ -1,3 +1,14 @@
+midnight (0.1.0~alpha.1-1) jammy bookworm; urgency=medium
+
+  * Add changeset Apply and Deploy and operation group inspection to the CLI.
+  * Refresh the Go toolchain and affected Go and dashboard dependencies.
+  * Include tenant chat, source deployment, invitation onboarding, diagnosis
+    and graceful shutdown fixes since the previous maintenance package.
+  * Keep the existing schema 72 and service configuration. This prerelease
+    requires verified release signatures before public distribution.
+
+ -- Midnight Maintainers <packages@midnight.local>  Sat, 12 Dec 2026 18:00:00 -0600
+
 midnight (0.1.0~alpha-6) jammy bookworm; urgency=medium
 
   * Add tenant-safe environment Apply and Deploy with monotonic configuration

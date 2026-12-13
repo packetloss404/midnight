@@ -39,8 +39,8 @@ builds:
         goarch: arm64
     ldflags:
       - -s -w -X github.com/midnight/midnight/internal/version.Version={{.Version}}
-      - -X github.com/midnight/midnight/internal/version.Commit={{.ShortCommit}}
-      - -X github.com/midnight/midnight/internal/version.Date={{.Date}}
+      - -X github.com/midnight/midnight/internal/version.Commit={{.FullCommit}}
+      - -X github.com/midnight/midnight/internal/version.Date={{.CommitDate}}
 
 archives:
   - id: midnight

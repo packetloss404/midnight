@@ -14,7 +14,7 @@
 #
 # Where:
 #   - <algorithm>      one of: ed25519 | rsa4096 | nistp256
-#   - <fingerprint-hex> 40-char (RSA SHA-1) or 64-char (Ed25519 / ECC)
+#   - <fingerprint-hex> 40 or 64 hexadecimal characters, by key format
 #                      hex fingerprint, lowercase, no separators
 #   - <created-date>   ISO-8601 UTC date (YYYY-MM-DD) when the key was
 #                      generated on the YubiKey
@@ -29,27 +29,11 @@
 #
 # Lifecycle:
 #   - Created  during release-key provisioning.
-#   - Published in this repo (above) AND on the project website
-#              (project website URL to be announced with the first
-#              trusted release).
-#   - Verified by operators with `dscverify` against a downloaded
-#              .changes file plus a `diff` between the two source
-#              copies.
-#   - Revoked  by writing a `REVOKED-<FINGERPRINT>.txt` file in this
-#              directory plus a tombstone tag (RELEASE_KEY_CUSTODY.md
-#              Step 8). The verifier emits RELEASE_REVOKED_KEY for any
-#              .deb signed by a fingerprint with a matching REVOKED-*
-#              file.
-#
-# Failure codes that may surface during verification:
-#   - RELEASE_FINGERPRINT_MISMATCH — on-disk and remote copies differ.
-#   - RELEASE_REVOKED_KEY          — fingerprint appears in a
-#                                    REVOKED-*.txt file in this dir.
-#
-# Cross-references:
-#   - docs/release-verify.md "Verify the alpha release end-to-end"
-#   - internal/failurecodes/codes.go (RELEASE_FINGERPRINT_MISMATCH,
-#                                     RELEASE_REVOKED_KEY)
+#   - Publish identical copies here and at the reserved website location.
+#   - Check the website separately. The local verifier reads this file.
+#   - Revoke by adding REVOKED-<FINGERPRINT>.txt next to this file.
+#     The verifier rejects signatures from a revoked primary key.
+#   - Follow docs/release-verify.md for the complete verification procedure.
 #
 # =====================================================================
 # UNTRUSTED EXAMPLE ONLY:
