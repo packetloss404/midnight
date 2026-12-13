@@ -63,7 +63,7 @@ func TestCLICommandTreeCoversLegacyDispatch(t *testing.T) {
 	want := []string{
 		"admin", "audit", "cancel", "changeset", "completion", "config", "cron", "deploy",
 		"domain", "environment", "github", "init", "invitation", "link", "login", "logout", "logs",
-		"monitor", "observability", "open", "project", "redeploy", "remove",
+		"monitor", "observability", "open", "operation-group", "project", "redeploy", "remove",
 		"restart", "rollback", "service", "status", "stop", "tcp-proxy", "template",
 		"token", "unlink", "up", "usage", "variable", "version", "volume", "whoami",
 	}
@@ -76,7 +76,7 @@ func TestCLICommandTreeCoversLegacyDispatch(t *testing.T) {
 		"service github repositories", "environment duplicate", "variable delete",
 		"deploy events", "monitor channel create", "monitor incident list",
 		"monitor delivery retry", "volume backup restore", "volume restore apply",
-		"volume policy delete", "domain custom verify", "config sync", "changeset apply",
+		"volume policy delete", "domain custom verify", "config sync", "changeset apply", "changeset apply-and-deploy", "operation-group get",
 	}
 	for _, path := range paths {
 		if command, _, err := root.Find(strings.Fields(path)); err != nil || command.CommandPath() != "midnight "+path {
@@ -374,6 +374,8 @@ func TestCLILeafHelpListsCommandFlags(t *testing.T) {
 		{args: []string{"service", "delete", "--help"}, want: []string{"--yes", "--idempotency-key string"}},
 		{args: []string{"config", "apply", "--help"}, want: []string{"--file string", "--idempotency-key string", "--api-base string"}},
 		{args: []string{"changeset", "apply", "--help"}, want: []string{"--environment-id string", "--revision int", "--idempotency-key string"}},
+		{args: []string{"changeset", "apply-and-deploy", "--help"}, want: []string{"--environment-id string", "--revision int", "--idempotency-key string", "--api-base string"}},
+		{args: []string{"operation-group", "status", "--help"}, want: []string{"--environment-id string", "--group-id string", "--api-base string"}},
 		{args: []string{"monitor", "create", "--help"}, want: []string{"--signal string", "--threshold float", "--window-seconds int"}},
 		{args: []string{"volume", "policy", "create", "--help"}, want: []string{"--schedule string", "--retention-days int"}},
 		{args: []string{"observability", "logs", "--help"}, want: []string{"--search string", "--surface string", "--limit int"}},

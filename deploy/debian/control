@@ -2,10 +2,11 @@ Source: midnight
 Section: admin
 Priority: optional
 Maintainer: Midnight Maintainers <packages@midnight.local>
-Build-Depends: debhelper-compat (= 13), golang-1.25 | golang-go (>= 2:1.25~), nodejs (>= 20), npm (>= 10)
+Build-Depends: debhelper-compat (= 13), golang-1.26-go (>= 1.26.12~) | golang-go (>= 2:1.26~), nodejs (>= 22), npm (>= 10)
 Standards-Version: 4.6.2
-Homepage: https://github.com/midnight/midnight
-Vcs-Git: https://github.com/midnight/midnight.git
+Homepage: https://deployatmidnight.com
+Vcs-Git: https://github.com/packetloss404/midnight.git
+Vcs-Browser: https://github.com/packetloss404/midnight
 Rules-Requires-Root: binary-targets
 
 Package: midnight
@@ -49,6 +50,7 @@ Description: Midnight self-hostable Railway-style PaaS — alpha
  The package also installs the offline `midnight-recovery` backup and disaster
  restore utility; it is not a systemd service.
  .
- Phase 0 / Phase 1 alpha. Not for public-internet production workloads.
- The supported upgrade window is encoded in the Depends/Breaks fields:
- skip-version upgrades are refused by `midnight upgrade-plan`.
+ Alpha software. Not for public-internet production workloads.
+ Review the installed version and upgrade procedure before installation.
+ Hosts on 0.1.0~alpha-2 require the source-tree upgrade bridge
+ to preserve the active service set.

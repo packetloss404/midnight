@@ -1,6 +1,59 @@
 import { expect, test } from "@playwright/test";
 import { openDeterministicConsole } from "./support/app";
 
+test("waits for the default environment before offering service chat", async ({ page }) => {
+  await openDeterministicConsole(page);
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(/\/api\/v1alpha\/environments(?:\?.*)?$/, async (route) => {
+    await pending;
+    await route.fallback();
+  });
+  try {
+    await page.goto("/projects/project_gate0/services/svc_api/overview");
+    await expect(page.getByRole("heading", { name: /Opening the default environment/ })).toBeVisible();
+    await expect(page.getByTestId("agent-dock-fab")).toHaveCount(0);
+    await expect(page.getByTestId("open-agent-button")).toHaveCount(0);
+  } finally {
+    release();
+  }
+  await expect(page).toHaveURL(/\?env=env_production/);
+  await page.getByTestId("open-agent-button").click();
+  await expect(page.getByTestId("agent-context-chip")).toHaveText("service svc_api · env_production");
+});
+
+test("keeps chat open when the service workspace finishes loading after the shell", async ({ page }) => {
+  await openDeterministicConsole(page, "/", {
+    operatorRecovery: false,
+    instanceAdmin: false,
+  });
+  // Delay only the lazy route, with both Vite dev and production asset names.
+  const canvas = /\/ProjectCanvas(?:\.tsx|-[\w-]+\.js)(?:\?.*)?$/;
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(canvas, async (route) => {
+    await pending;
+    await route.continue();
+  });
+  const dock = page.getByTestId("agent-dock");
+  try {
+    await Promise.all([
+      page.waitForRequest(canvas),
+      page.goto("/projects/project_gate0/services/svc_api/overview?env=env_production", {
+        waitUntil: "domcontentloaded",
+      }),
+    ]);
+    await page.getByTestId("agent-dock-fab").click();
+    await expect(dock).toBeVisible();
+    await dock.getByTestId("agent-composer-input").fill("Keep this draft");
+  } finally {
+    release();
+  }
+  await expect(page.getByRole("button", { name: "Open API" })).toBeVisible();
+  await expect(dock.getByTestId("agent-composer-input")).toHaveValue("Keep this draft");
+  await expect(page.locator(".service-inspector")).toBeHidden();
+});
+
 test("keeps resources interactive beside the desktop service inspector", async ({
   page,
 }) => {
@@ -20,6 +73,22 @@ test("keeps resources interactive beside the desktop service inspector", async (
   const inspector = page.getByRole("complementary", { name: "API" });
   await expect(grid).toBeVisible();
   await expect(inspector).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Project", exact: true })
+    .getByRole("link", { name: "Topology" })).toHaveAttribute("aria-current", "page");
+  const tabs = inspector.getByRole("tablist", { name: "Service inspector" });
+  await expect(tabs).toBeVisible();
+  expect(await tabs.evaluate((list) => list.scrollWidth <= list.clientWidth)).toBe(true);
+  const shortcuts = tabs.locator("kbd:visible");
+  await expect(shortcuts).toHaveCount(5);
+  expect(await shortcuts.evaluateAll((hints) =>
+    hints.every((hint) => {
+      const range = document.createRange();
+      range.selectNodeContents(hint);
+      // React may emit more than one text node on a single line.
+      const lines = new Set(Array.from(range.getClientRects(), (rect) => rect.top));
+      return lines.size === 1;
+    }),
+  )).toBe(true);
   await expect(page.locator(".drawer-overlay")).toHaveCount(0);
   await expect(
     inspector.getByRole("heading", { name: "dep_api" }),

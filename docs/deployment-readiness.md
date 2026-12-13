@@ -1,22 +1,20 @@
 # CLI and API deployment readiness
 
-Reconciled: 2026-09-25 against repository commit `4e802df`, installed commit
-`8ad2845`, and live package, domain, application, DNS, and edge observations.
+**2026-12-12 candidate review.** The modernization branch starts at
+`b2d3f4b`. The target `v0.1.0-alpha.1` is unpublished. Approval, merged-commit
+checks, signing trust and release configuration remain prerequisites.
+See [release verification](release-verify.md) and [the backlog](../BACKLOG.md).
 
-Status: fresh installation, source deployment, and public HTTPS are recorded
-across the dated evidence below. The September 24 observation recorded commit
-`8ad2845`, schema 72, six active units, and valid console/application HTTPS
-through an operator-managed Caddy edge. The September 25 observation recorded
-Cloudflare authority plus generated-app wildcard DNS and edge HTTPS surviving
-a Caddy/portal restart. These are historical observations, not an assertion
-about today's installed commit or health. Application restart/rollback,
-GitHub, and complete recovery acceptance remain open.
+September reports document a fresh installation, a source deployment and
+public HTTPS on earlier builds. They establish neither current host health
+nor the installed candidate identity. Application restart and rollback,
+private GitHub deployment and complete recovery acceptance remain open.
 
 The executable contract is [MVP acceptance](mvp-acceptance.md); the operator
 procedure is [live deploy proof](runtime/live-deploy-proof.md). Passing code
 checks does not establish the installed artifact or its current health.
 The [feature verification ledger](feature-verification.md) records the scope
-of the October 25 source/browser audit and the remaining external gates.
+of the source and browser audits and the remaining external gates.
 
 ## Evidence ledger
 
@@ -26,14 +24,14 @@ of the October 25 source/browser audit and the remaining external gates.
 | 2026-09-05, `MID-116`, report `b9ae643` | Wiped-host install configures successfully; schema 71; both doctor profiles have zero fatal failures; six units active; API/console return 200; first administrator and TOTP created | Fresh-install evidence for that run; the report does not identify today's installed package/commit |
 | 2026-09-05, `MID-117`, report `d073931` | DocVault built from source; Traefik port-80 request with generated Host header returns application HTML; backend matches active deployment; route reports ready/reachable; PostgreSQL/Redis connectivity and persistence verified | Proves source-to-HTTP application service for that run. It does not independently prove public DNS, firewall/NAT, TLS, external HTTPS, or full recovery acceptance |
 | 2026-09-12, `0891e0c`, merged by `4923a4a` | Operator-only administrator password/TOTP recovery in CLI/API/console, with session revocation and atomic durable audit/idempotency | Source implementation and test coverage are committed; this review adds no installed recovery proof |
-| 2026-09-21, [`f0c132c` installed verification](research/installed-vps-verification-2026-09-21.md) | Commit-bound package provenance passed; package and `/compat` identify `f0c132c`; schema maximum/count is `71|71`; six units active; no failed units; install-readiness checks pass; registry and BuildKit probes respond; packaged password-reset help is registered | Installed-package and live-listener evidence at one observation time. No new app deployment, public HTTPS, private-GitHub, off-host restore, restart/rollback, or credential reset was performed |
-| 2026-09-24, [`8ad2845` installed and public-domain verification](research/installed-vps-verification-2026-09-24.md) | Package and `/compat` identify `8ad2845`; schema maximum/count is `72|72`; six units are active; an operator-owned instance namespace, its console, and a healthy DocVault deployment on a verified custom hostname return valid external HTTPS | Point-in-time proof on the existing host. Caddy, managed outside Midnight, terminates TLS and forwards HTTP to Midnight. No fresh install, process restart, rollback, private-GitHub run, administrator recovery, or off-host restore was performed |
+| 2026-09-21, [`f0c132c` installed verification](research/installed-vps-verification-2026-09-21.md) | Commit-bound package provenance passed; package and `/compat` identify `f0c132c`; schema maximum/count is `71/71`; six units active; no failed units; install-readiness checks pass; registry and BuildKit probes respond; packaged password-reset help is registered | Installed-package and live-listener evidence at one observation time. No new app deployment, public HTTPS, private-GitHub, off-host restore, restart/rollback, or credential reset was performed |
+| 2026-09-24, [`8ad2845` installed and public-domain verification](research/installed-vps-verification-2026-09-24.md) | Package and `/compat` identify `8ad2845`; schema maximum/count is `72/72`; six units are active; an operator-owned instance namespace, its console, and a healthy DocVault deployment on a verified custom hostname return valid external HTTPS | Point-in-time proof on the existing host. Caddy, managed outside Midnight, terminates TLS and forwards HTTP to Midnight. No fresh install, process restart, rollback, private-GitHub run, administrator recovery, or off-host restore was performed |
 | 2026-09-25, [Cloudflare wildcard DNS and TLS verification](research/cloudflare-wildcard-tls-verification-2026-09-25.md) | The operator domain delegates to Cloudflare; an arbitrary one-label host under its generated-app namespace resolves to public ingress, redirects from HTTP to HTTPS, presents a trusted wildcard certificate, and reaches Midnight ingress after Caddy and portal restart | Proves generated-host DNS, edge TLS, Host forwarding, and edge restart persistence. The probe intentionally had no Midnight route and returned routing 404, so it does not replace a real source/image deployment or backend-readiness proof |
 
-The reports are retained in [BACKLOG.md](../BACKLOG.md) under their stable IDs
-and in Git history (`git show b9ae643:BACKLOG.md` and
-`git show d073931:BACKLOG.md`). Their assertions have the scope above; they are
-not substitutes for a complete commit-bound acceptance evidence bundle.
+The September 5 report IDs `b9ae643` and `d073931` are historical references
+from the original development history. To read both reports in this repository,
+run `git show 91131aa:BACKLOG.md` and find `MID-116` and `MID-117`. The
+[current backlog](../BACKLOG.md) tracks the remaining acceptance work.
 
 ## Current source baseline
 
@@ -58,20 +56,24 @@ All REST paths below are relative to `/api/v1alpha`.
 | `midnight up` | Upload linked local source, queue a build, stream progress unless detached | Source-to-HTTP deployment recorded in `MID-117`; release-candidate HTTPS/recovery acceptance remains |
 | `midnight deploy image` | Submit an image for a service/environment, with server-side admission and optional generated route | Implemented; retain candidate-specific image, status, restart, and rollback evidence |
 | `POST /services/{service_id}/deployments` | Tenant-authorized source/image intake with idempotency and durable operation state | Implemented; deployment intake alone is not runtime success |
-| `POST /environments/{environment_id}/changeset/apply-and-deploy` | Apply exact reviewed revision, snapshot services, and queue server-selected rebuild/redeploy work | Implemented and covered by the September 3 integration/installation checkpoint; direct CLI wrapper remains `MID-107` |
-| `GET /environments/{environment_id}/operation-groups/{group_id}` | Read aggregate/per-service Apply & Deploy progress | Implemented; direct CLI wrapper remains `MID-107` |
+| `POST /environments/{environment_id}/changeset/apply-and-deploy` | Apply exact reviewed revision, snapshot services, and queue server-selected rebuild/redeploy work | `midnight changeset apply-and-deploy` with the reviewed revision and an explicit idempotency key |
+| `GET /environments/{environment_id}/operation-groups/{group_id}` | Read aggregate/per-service Apply & Deploy progress | `midnight operation-group get` or its `status` alias with environment and group IDs |
 | CLI deployment inspection | `deploy status`, `deploy events`, `deploy logs`, `logs`, and linked-service actions | Implemented; inspect status for the underlying reason when `up` reports failure |
 
 The server derives deployment/route identities and resolves admitted mutable
 image tags to immutable digests at intake. `midnight up` needs an authenticated
 server and `.midnight/project.json` created by `midnight link`.
 
-## Known CLI parity gap
+## Checking the rollout
 
-`cmd/midnight/changeset.go` admits `get`, `validate`, `apply`, and `discard`.
-The combined Apply & Deploy transition and operation-group read still require
-the API or console (`MID-107`). Shared flag definitions now populate command
-help; the old blanket claim that legacy flags are absent from help is obsolete.
+Use a human session for [reviewed changes](../cmd/midnight/README.md#reviewed-environment-changes).
+After upgrading, refresh open drafts before validating them. New PostgreSQL
+draft revisions increase across apply and discard. A successful validation
+request may still report validation errors. Inspect `validation.valid`.
+After Apply & Deploy, record `operation_group_id` and inspect the current
+group and its items. A `partial` result means the configuration committed
+but some deployment intake failed. Capture terminal operations and confirm
+which deployment serves traffic.
 
 ## Evidence still required
 

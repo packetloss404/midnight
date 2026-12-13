@@ -230,11 +230,6 @@ export function ProjectCanvas({
       replace,
     });
 
-  useEffect(() => {
-    if (!serviceId) return;
-    setAgentDockCollapsed(true);
-  }, [environmentId, projectId, serviceId]);
-
   const navigateToService = (
     id: string,
     nextSection: ServiceSection,

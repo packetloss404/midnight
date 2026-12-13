@@ -52,6 +52,11 @@ export function registerTenantChatTests(context: TenantChatContext) {
       // immediate isVisible() would skip the still-unmounted collapsed dock.
       await expect(viewerPage.getByTestId("agent-dock-fab")).toBeVisible();
       await viewerPage.getByTestId("agent-dock-fab").click();
+      // The workspace can finish loading after the user has opened chat.
+      // Its inspector must not take the panel back on a late mount.
+      await expect(viewerPage.locator(`[data-service-open="${admin.serviceId}"]`)).toBeVisible();
+      await expect(viewerPage.getByTestId("agent-dock")).toBeVisible();
+      await expect(viewerPage.locator(".service-inspector")).toBeHidden();
       await expect(viewerPage.getByTestId("agent-dock").locator('[data-role="assistant"]').last()).toContainText("Browser fixture tool completed:");
 
       const editorChat = await openNewChat(editorPage, admin);

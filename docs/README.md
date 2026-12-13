@@ -9,6 +9,7 @@ separately in `packetloss404/midnight-marketing`.
 | Need | Maintained source |
 | --- | --- |
 | Understand the product | [Repository README](../README.md) |
+| Examine deployment safety and performance | [Engineering case study](CASE-STUDY.md) |
 | Resume development | [Handoff](../HANDOFF.md) |
 | Choose unfinished work | [Backlog](../BACKLOG.md), the only ordered work queue |
 | Assess recorded deployment evidence | [Deployment readiness](deployment-readiness.md) |

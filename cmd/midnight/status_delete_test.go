@@ -265,13 +265,13 @@ func TestConfigAndChangesetParseCanonicalAndAliasFlags(t *testing.T) {
 
 	var stdout bytes.Buffer
 	if err := runChangeset([]string{
-		"get", "--environment-id", "env_1", "--endpoint", server.URL, "--token", "t",
+		"get", "--environment-id", "env_1", "--endpoint", server.URL, "--token", "midn_user_test",
 	}, &stdout); err != nil {
 		t.Fatalf("runChangeset with --endpoint alias: %v", err)
 	}
 	stdout.Reset()
 	if err := runChangeset([]string{
-		"get", "--env", "env_1", "--api-base", server.URL, "--token", "t",
+		"get", "--env", "env_1", "--api-base", server.URL, "--token", "midn_user_test",
 	}, &stdout); err != nil {
 		t.Fatalf("runChangeset with --env alias: %v", err)
 	}

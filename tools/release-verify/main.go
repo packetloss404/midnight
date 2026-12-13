@@ -2,8 +2,8 @@
 // asserts a Midnight release artifact tree carries the panel-locked
 // signed-release evidence:
 //
-//   - The .deb is GPG-signed (or explicitly waived by the
-//     v0.1.0-alpha-1 unsigned-alpha policy).
+//   - The tag matches the Debian package set and the pinned signer
+//     authenticated the version and checksums in the matching .changes.
 //   - Every required OCI image is recorded in image-digests.txt and carries
 //     cosign verification evidence under <artifacts>/cosign/.
 //   - The SBOM + SLSA-style provenance attestations are present.
@@ -50,14 +50,20 @@ func run(args []string, stdout, stderr io.Writer) error {
 	dir := fs.String("artifacts-dir", "artifacts/release", "directory containing the release artifacts")
 	tag := fs.String("tag", "", "release tag (e.g., v0.1.0-alpha)")
 	report := fs.String("report", "", "optional JSON report output path")
-	allowUnsigned := fs.Bool("allow-unsigned-deb", false, "permit an unsigned .deb (matches the v0.1.0-alpha-1 alpha policy)")
+	fingerprints := fs.String("fingerprints", "docs/release/keys/midnight-release-fingerprint.txt", "trusted release fingerprints from a reviewed checkout")
+	allowUnsigned := fs.Bool("allow-unsigned-deb", false, "permit unverified Debian packages for smoke tests only")
 	allowMissingSupplychain := fs.Bool("allow-missing-supplychain", false, "permit missing cosign/SBOM/provenance evidence for workflow_dispatch and fork smoke runs")
 	versionsFile := fs.String("versions-file", "versions.yaml", "path to versions.yaml (cosign + buildkit pin source-of-truth)")
+	layout := fs.String("extract-oci", "", "extract BuildKit evidence from an OCI layout")
+	component := fs.String("component", "", "required image name for --extract-oci")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if strings.TrimSpace(*dir) == "" {
 		return errors.New("--artifacts-dir is required")
+	}
+	if *layout != "" || *component != "" {
+		return extractOCI(*layout, *component, *dir, stdout)
 	}
 	if strings.TrimSpace(*tag) == "" {
 		return errors.New("--tag is required")
@@ -121,93 +127,32 @@ func run(args []string, stdout, stderr io.Writer) error {
 		})
 	}
 
-	debs := mustGlob(*dir, "*.deb")
+	if path, ok := locateVersionsFile(*fingerprints); ok {
+		*fingerprints = path
+	}
+	debs := append(mustGlob(*dir, "*.deb"), mustGlob(*dir, "*.ddeb")...)
 	rep.DebFiles = debs
+	version, err := packageVersion(debs, *tag, *allowUnsigned)
+	if err != nil {
+		rep.Findings = append(rep.Findings, Finding{Category: "deb-version", Status: "fail", Detail: err.Error()})
+		debs = nil
+	}
 	for _, deb := range debs {
-		hasSig := fileExists(deb+".asc") || fileExists(strings.TrimSuffix(deb, ".deb")+".changes")
 		f := Finding{Category: "deb-signature", Path: deb}
-		if hasSig {
+		if err := verifyDeb(deb, *fingerprints, version); err == nil {
 			f.Status = "pass"
-			f.Detail = "GPG signature present"
+			f.Detail = "verified version and package checksum in signed .changes from a pinned release key"
 		} else if *allowUnsigned {
 			f.Status = "warn"
-			f.Detail = "unsigned .deb permitted under --allow-unsigned-deb policy"
+			f.Detail = "unverified package permitted under --allow-unsigned-deb policy: " + err.Error()
 		} else {
 			f.Status = "fail"
-			f.Detail = "no GPG signature for .deb (rerun release with MIDNIGHT_RELEASE_GPG_KEYID configured)"
+			f.Detail = err.Error()
 		}
 		rep.Findings = append(rep.Findings, f)
 	}
-	if len(debs) == 0 {
-		status := "fail"
-		detail := "no .deb files in the artifacts dir; release package is missing"
-		if *allowUnsigned {
-			status = "warn"
-			detail = "no .deb files in the artifacts dir; permitted for unsigned dispatch smoke runs by --allow-unsigned-deb"
-		}
-		rep.Findings = append(rep.Findings, Finding{
-			Category: "deb-signature",
-			Status:   status,
-			Detail:   detail,
-		})
-	}
 
-	imageDigestsPath := filepath.Join(*dir, "image-digests.txt")
-	imageDigests, digestFindings := readImageDigests(imageDigestsPath, *allowMissingSupplychain)
-	rep.ImageDigests = imageDigests
-	rep.Findings = append(rep.Findings, digestFindings...)
-
-	cosignDir := filepath.Join(*dir, "cosign")
-	cosignEvidence := append(mustGlob(cosignDir, "*.sig"), mustGlob(cosignDir, "*.verify.json")...)
-	rep.CosignSignatures = cosignEvidence
-	if len(cosignEvidence) == 0 {
-		status := "fail"
-		detail := "no cosign signature or verification evidence found under artifacts/release/cosign/"
-		if *allowMissingSupplychain {
-			status = "warn"
-			detail = "no cosign signature or verification evidence found under artifacts/release/cosign/; permitted by --allow-missing-supplychain"
-		}
-		rep.Findings = append(rep.Findings, Finding{
-			Category: "cosign",
-			Status:   status,
-			Detail:   detail,
-		})
-	} else {
-		for _, evidence := range cosignEvidence {
-			rep.Findings = append(rep.Findings, Finding{Category: "cosign", Path: evidence, Status: "pass", Detail: "cosign signature verification evidence present"})
-		}
-	}
-	rep.Findings = append(rep.Findings, requiredCosignEvidenceFindings(cosignDir, *allowMissingSupplychain)...)
-
-	sboms := mustGlob(*dir, "*.sbom.json")
-	rep.SBOMFiles = sboms
-	for _, sbom := range sboms {
-		rep.Findings = append(rep.Findings, Finding{Category: "sbom", Path: sbom, Status: "pass", Detail: "SBOM present (CycloneDX from BuildKit)"})
-	}
-	if len(sboms) == 0 {
-		status := "fail"
-		detail := "no SBOM (.sbom.json) attached"
-		if *allowMissingSupplychain {
-			status = "warn"
-			detail = "no SBOM (.sbom.json) attached; permitted by --allow-missing-supplychain"
-		}
-		rep.Findings = append(rep.Findings, Finding{Category: "sbom", Status: status, Detail: detail})
-	}
-
-	provenance := mustGlob(*dir, "*.provenance.json")
-	rep.ProvenanceFiles = provenance
-	for _, p := range provenance {
-		rep.Findings = append(rep.Findings, Finding{Category: "provenance", Path: p, Status: "pass", Detail: "SLSA-style provenance present"})
-	}
-	if len(provenance) == 0 {
-		status := "fail"
-		detail := "no SLSA-style provenance attached"
-		if *allowMissingSupplychain {
-			status = "warn"
-			detail = "no SLSA-style provenance attached; permitted by --allow-missing-supplychain"
-		}
-		rep.Findings = append(rep.Findings, Finding{Category: "provenance", Status: status, Detail: detail})
-	}
+	rep.checkImages(*dir, *allowMissingSupplychain)
 
 	rep.OverallStatus = aggregate(rep.Findings)
 
@@ -291,85 +236,6 @@ func fileExists(path string) bool {
 		return true
 	}
 	return false
-}
-
-func readImageDigests(path string, allowMissing bool) ([]string, []Finding) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		status := "fail"
-		detail := fmt.Sprintf("image digest manifest missing: %v", err)
-		if allowMissing {
-			status = "warn"
-			detail = fmt.Sprintf("image digest manifest missing: %v; permitted by --allow-missing-supplychain", err)
-		}
-		return nil, []Finding{{Category: "image-digest", Path: path, Status: status, Detail: detail}}
-	}
-
-	seen := map[string]string{}
-	var digests []string
-	for lineNo, raw := range strings.Split(string(data), "\n") {
-		line := strings.TrimSpace(raw)
-		if line == "" {
-			continue
-		}
-		component, digest, ok := strings.Cut(line, "=")
-		component = strings.TrimSpace(component)
-		digest = strings.TrimSpace(digest)
-		if !ok || component == "" || !strings.Contains(digest, "@sha256:") {
-			return digests, []Finding{{
-				Category: "image-digest",
-				Path:     path,
-				Status:   "fail",
-				Detail:   fmt.Sprintf("invalid image digest manifest line %d: expected component=repository@sha256:digest", lineNo+1),
-			}}
-		}
-		seen[component] = digest
-		digests = append(digests, line)
-	}
-
-	findings := []Finding{}
-	for _, component := range requiredOCIComponents {
-		digest, ok := seen[component]
-		if !ok {
-			status := "fail"
-			detail := fmt.Sprintf("required OCI image %q missing from image-digests.txt", component)
-			if allowMissing {
-				status = "warn"
-				detail += "; permitted by --allow-missing-supplychain"
-			}
-			findings = append(findings, Finding{Category: "image-digest", Path: path, Status: status, Detail: detail})
-			continue
-		}
-		findings = append(findings, Finding{Category: "image-digest", Path: path, Status: "pass", Detail: fmt.Sprintf("%s image digest recorded: %s", component, digest)})
-	}
-	return digests, findings
-}
-
-func requiredCosignEvidenceFindings(cosignDir string, allowMissing bool) []Finding {
-	findings := []Finding{}
-	for _, component := range requiredOCIComponents {
-		verifyPath := filepath.Join(cosignDir, component+".verify.json")
-		sigPath := filepath.Join(cosignDir, component+".sig")
-		evidencePath := ""
-		switch {
-		case fileExists(verifyPath):
-			evidencePath = verifyPath
-		case fileExists(sigPath):
-			evidencePath = sigPath
-		}
-		if evidencePath != "" {
-			findings = append(findings, Finding{Category: "cosign", Path: evidencePath, Status: "pass", Detail: fmt.Sprintf("%s cosign verification evidence present", component)})
-			continue
-		}
-		status := "fail"
-		detail := fmt.Sprintf("required OCI image %q has no cosign verification evidence", component)
-		if allowMissing {
-			status = "warn"
-			detail += "; permitted by --allow-missing-supplychain"
-		}
-		findings = append(findings, Finding{Category: "cosign", Path: cosignDir, Status: status, Detail: detail})
-	}
-	return findings
 }
 
 // locateVersionsFile resolves the supplied versions.yaml path. When the path

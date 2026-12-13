@@ -550,6 +550,10 @@ func configHandler(args []string, stdout, stderr io.Writer) int {
 func changesetHandler(args []string, stdout, stderr io.Writer) int {
 	if err := runChangeset(args, stdout); err != nil {
 		fmt.Fprintln(stderr, err)
+		var exitErr *CLIExitError
+		if errors.As(err, &exitErr) {
+			return exitErr.ExitCode()
+		}
 		return 1
 	}
 	return 0
@@ -733,10 +737,13 @@ func cliCommandSpecs() []cliCommandSpec {
 			leafFlags("apply", "Apply a configuration document", []string{"apply"}, configHandler, commandFlags("midnight config apply", defineConfigFlags)),
 			leafFlags("sync", "Synchronize a configuration document", []string{"sync"}, configHandler, commandFlags("midnight config sync", defineConfigFlags))),
 		group("changeset", "Review, apply, or discard saved environment changes",
-			leafFlags("get", "Show the environment's saved changes", []string{"get"}, changesetHandler, commandFlags("midnight changeset get", defineChangesetFlags)),
-			leafFlags("validate", "Recheck the environment's saved changes", []string{"validate"}, changesetHandler, commandFlags("midnight changeset validate", defineChangesetFlags)),
-			leafFlags("apply", "Apply the environment's saved changes", []string{"apply"}, changesetHandler, commandFlags("midnight changeset apply", defineChangesetFlags)),
-			leafFlags("discard", "Discard the environment's saved changes", []string{"discard"}, changesetHandler, commandFlags("midnight changeset discard", defineChangesetFlags))),
+			leafFlags("get", "Show the environment's saved changes", []string{"get"}, changesetHandler, apiCommandFlags("midnight changeset get", defineChangesetFlags)),
+			leafFlags("validate", "Recheck the environment's saved changes", []string{"validate"}, changesetHandler, apiCommandFlags("midnight changeset validate", defineChangesetFlags)),
+			leafFlags("apply", "Apply the environment's saved changes", []string{"apply"}, changesetHandler, apiCommandFlags("midnight changeset apply", defineChangesetFlags)),
+			leafFlags("apply-and-deploy", "Apply the exact reviewed revision and queue affected deployments", []string{"apply-and-deploy"}, changesetHandler, apiCommandFlags("midnight changeset apply-and-deploy", defineChangesetFlags)),
+			leafFlags("discard", "Discard the environment's saved changes", []string{"discard"}, changesetHandler, apiCommandFlags("midnight changeset discard", defineChangesetFlags))),
+		group("operation-group", "Inspect the current state of an Apply & Deploy group",
+			cliCommandSpec{Use: "get", Aliases: []string{"status"}, Short: "Show aggregate and per-service deployment state", Prefix: []string{"get"}, Handler: runOperationGroup, Flags: apiCommandFlags("midnight operation-group get", defineOperationGroupFlags)}),
 		group("domain", "Manage generated and custom domains",
 			leaf("list", "List generated domains", []string{"list"}, runDomain),
 			leafFlags("add", "Add a generated domain", []string{"add"}, runDomain, commandFlags("midnight domain add", defineDomainAddFlags)),

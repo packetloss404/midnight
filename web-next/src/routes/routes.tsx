@@ -18,6 +18,7 @@
 // so there is no `history.pushState` monkey-patch anymore.
 
 import {
+  lazyRouteComponent,
   Link,
   Outlet,
   RootRoute,
@@ -26,7 +27,7 @@ import {
   useNavigate,
   useRouterState,
 } from "@tanstack/react-router";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, type ReactNode } from "react";
 import { useAuth } from "@/auth/AuthProvider";
 import { AppShell } from "@/components/AppShell";
 import { AppSidebar } from "@/components/AppSidebar";
@@ -35,6 +36,7 @@ import { ProjectNav } from "@/components/ProjectNav";
 import { InvitationAcceptance } from "@/components/panels/invitations/InvitationAcceptance";
 import { CommandPalette } from "@/components/CommandPalette";
 import type { AgentRouteContext } from "@/components/AgentPanel";
+import { setAgentDockCollapsed } from "@/components/AgentPanel/agent-dock-state";
 import { useEnvironments, useIdentityWorkspaces, useProjects } from "@/api/hooks";
 import type { Project } from "@/api/client";
 import {
@@ -46,28 +48,68 @@ import {
   type EnvSearch,
 } from "@/lib/env-scope";
 import { ProjectsIndex } from "@/pages/ProjectsIndex";
-import { ProjectCanvas } from "@/pages/ProjectCanvas";
-import { NewProject } from "@/pages/NewProject";
-import { ProjectDeployments } from "@/pages/ProjectDeployments";
-import { ProjectObservability } from "@/pages/ProjectObservability";
-import { ProjectSettings } from "@/pages/ProjectSettings";
-import { InstanceSettings } from "@/pages/InstanceSettings";
-import { UsageLimits } from "@/pages/UsageLimits";
 import { Documentation } from "@/pages/Documentation";
-import { APIReferenceDocs } from "@/pages/docs/APIReferenceDocs";
-import { AgentSetupDocs } from "@/pages/docs/AgentSetupDocs";
-import { CLIReferenceDocs } from "@/pages/docs/CLIReferenceDocs";
-import { DocsHome } from "@/pages/docs/DocsHome";
 import { Login } from "@/pages/Login";
-import { Setup } from "@/pages/Setup";
-import { InvitationOnboarding } from "@/pages/InvitationOnboarding";
 import { presentError } from "@/lib/errorPresentation";
 import {
   normalizeConfigureSection,
   normalizeServiceSection,
   type ConfigureSection,
-} from "@/components/ServiceDetailDrawer";
+} from "@/lib/serviceSections";
 import { useProjectAccess } from "@/components/panels/automation-tokens/api";
+
+const ProjectCanvas = lazyRouteComponent(
+  () => import("@/pages/ProjectCanvas"),
+  "ProjectCanvas",
+);
+const NewProject = lazyRouteComponent(
+  () => import("@/pages/NewProject"),
+  "NewProject",
+);
+const ProjectDeployments = lazyRouteComponent(
+  () => import("@/pages/ProjectDeployments"),
+  "ProjectDeployments",
+);
+const ProjectObservability = lazyRouteComponent(
+  () => import("@/pages/ProjectObservability"),
+  "ProjectObservability",
+);
+const ProjectSettings = lazyRouteComponent(
+  () => import("@/pages/ProjectSettings"),
+  "ProjectSettings",
+);
+const InstanceSettings = lazyRouteComponent(
+  () => import("@/pages/InstanceSettings"),
+  "InstanceSettings",
+);
+const UsageLimits = lazyRouteComponent(
+  () => import("@/pages/UsageLimits"),
+  "UsageLimits",
+);
+const APIReferenceDocs = lazyRouteComponent(
+  () => import("@/pages/docs/APIReferenceDocs"),
+  "APIReferenceDocs",
+);
+const AgentSetupDocs = lazyRouteComponent(
+  () => import("@/pages/docs/AgentSetupDocs"),
+  "AgentSetupDocs",
+);
+const CLIReferenceDocs = lazyRouteComponent(
+  () => import("@/pages/docs/CLIReferenceDocs"),
+  "CLIReferenceDocs",
+);
+const DocsHome = lazyRouteComponent(
+  () => import("@/pages/docs/DocsHome"),
+  "DocsHome",
+);
+const Setup = lazyRouteComponent(
+  () => import("@/pages/Setup"),
+  "Setup",
+);
+const InvitationOnboarding = lazyRouteComponent(
+  () => import("@/pages/InvitationOnboarding"),
+  "InvitationOnboarding",
+);
 
 // ── Root layout (router-aware shell wiring) ───────────────────────
 
@@ -184,13 +226,29 @@ function RootLayout() {
     ? decodeURIComponent(servicePathMatch[1])
     : search.service;
 
+  // Select the inspector when the shell enters a service scope. Waiting for
+  // the lazy canvas to mount would undo a later click on Open agent. Service
+  // filters on the deployments and observability pages are not inspectors.
+  const inspectorServiceId =
+    servicePathMatch || /^\/projects\/[^/]+\/?$/.test(pathname)
+      ? serviceId
+      : undefined;
+  useLayoutEffect(() => {
+    if (inspectorServiceId) setAgentDockCollapsed(true);
+  }, [projectId, environmentId, inspectorServiceId]);
+
   const projectsQ = useProjects();
-  const agentAvailable = isAgentRouteAvailable(
-    auth.operatorFeaturesAvailable,
-    auth.state.status === "human",
-    projectId,
-    projectsQ.data,
-  );
+  // A service deep link can arrive before its default environment. Mounting
+  // chat with a temporary null scope would overwrite the saved selection and
+  // discard any input when the router commits the resolved environment.
+  const agentAvailable =
+    (!inspectorServiceId || Boolean(environmentId)) &&
+    isAgentRouteAvailable(
+      auth.operatorFeaturesAvailable,
+      auth.state.status === "human",
+      projectId,
+      projectsQ.data,
+    );
   const environmentsQ = useEnvironments(projectId);
   const defaultEnvironmentId = selectDefaultEnvironmentId(environmentsQ.data);
 
@@ -316,6 +374,7 @@ function RootLayout() {
             <ProjectNav
               projectId={projectId}
               environmentId={environmentScope}
+              inspectingService={Boolean(servicePathMatch)}
               observabilityAvailable={auth.operatorFeaturesAvailable}
             />
           ) : null}
@@ -343,6 +402,7 @@ function RootLayout() {
       )}
       {auth.operatorFeaturesAvailable ? (
         <CommandPalette
+          agentAvailable={agentAvailable}
           navigate={navigate}
           context={{
             projectId: comparingEnvironments ? undefined : projectId,

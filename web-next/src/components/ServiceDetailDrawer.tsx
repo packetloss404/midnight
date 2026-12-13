@@ -40,35 +40,16 @@ import {
   type ConfigureSetting,
 } from "./configureSettingsRegistry";
 
-export const SERVICE_SECTIONS = [
-  "overview",
-  "deployments",
-  "logs",
-  "metrics",
-  "configure",
-] as const;
-export type ServiceSection = (typeof SERVICE_SECTIONS)[number];
+import {
+  CONFIGURE_SECTIONS,
+  SERVICE_SECTIONS,
+  normalizeConfigureSection,
+  normalizeServiceSection,
+  type ConfigureSection,
+  type ServiceSection,
+} from "@/lib/serviceSections";
 
-export const CONFIGURE_SECTIONS = [
-  "source",
-  "variables",
-  "networking",
-  "storage",
-  "runtime",
-] as const;
-export type ConfigureSection = (typeof CONFIGURE_SECTIONS)[number];
-
-export function normalizeServiceSection(value?: string): ServiceSection {
-  return (SERVICE_SECTIONS as readonly string[]).includes(value ?? "")
-    ? (value as ServiceSection)
-    : "overview";
-}
-
-export function normalizeConfigureSection(value?: string): ConfigureSection {
-  return (CONFIGURE_SECTIONS as readonly string[]).includes(value ?? "")
-    ? (value as ConfigureSection)
-    : "variables";
-}
+export * from "@/lib/serviceSections";
 
 const CONFIGURE_PREFERENCE_PREFIX = "midnight.configure-section";
 
@@ -325,7 +306,7 @@ function ServiceDetailBody({
         </select>
       </label>
 
-      <TabsList className="service-section-tabs bg-surface">
+      <TabsList aria-label="Service inspector" className="service-section-tabs bg-surface">
         <TabsTrigger value="overview">
           Overview <ServiceShortcutHint suffix="O" />
         </TabsTrigger>
@@ -1124,7 +1105,7 @@ function ServiceShortcutHint({ suffix }: { suffix: string }) {
     <kbd
       aria-hidden="true"
       title={`Shortcut: G then ${suffix}`}
-      className="ml-1 hidden rounded border border-line px-1 py-0.5 font-mono text-[9px] font-normal text-subtle xl:inline"
+      className="ml-1 inline-block rounded border border-line px-1 py-0.5 font-mono text-[9px] font-normal text-subtle"
     >
       G {suffix}
     </kbd>

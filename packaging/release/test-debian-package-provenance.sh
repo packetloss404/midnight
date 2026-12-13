@@ -22,8 +22,8 @@ fail() {
 }
 
 first_line="$(LC_ALL=C sed -n '1p' "$root_dir/deploy/debian/changelog")"
-[[ "$first_line" == 'midnight (0.1.0~alpha-6) jammy bookworm; urgency=medium' ]] ||
-  fail "repository changelog does not declare 0.1.0~alpha-6"
+[[ "$first_line" == 'midnight (0.1.0~alpha.1-1) jammy bookworm; urgency=medium' ]] ||
+  fail "repository changelog does not declare 0.1.0~alpha.1-1"
 
 # Docker 29 publishes the supported client and API as separate Moby modules.
 # Keep their selected versions and the patched archive security floor explicit
@@ -297,7 +297,7 @@ printf '/build/\n/debian/\n' >"$fixture_repo/.gitignore"
 printf 'module midnight.invalid/package-provenance\n\ngo 1.25\n' >"$fixture_repo/go.mod"
 printf 'package main\n\nfunc main() {}\n' >"$fixture_repo/main.go"
 printf '%s\n' \
-  'midnight (0.1.0~alpha-6) jammy bookworm; urgency=medium' \
+  'midnight (0.1.0~alpha.1-1) jammy bookworm; urgency=medium' \
   '' \
   '  * Fixture.' \
   '' \
@@ -321,9 +321,9 @@ eval "$("$metadata_script" "$fixture_repo")"
   fail "metadata helper did not return the source commit date"
 [[ "$MIDNIGHT_SOURCE_EPOCH" == "$(git -C "$fixture_repo" show -s --format=%ct HEAD)" ]] ||
   fail "metadata helper did not return the source commit epoch"
-[[ "$MIDNIGHT_DEBIAN_VERSION" == '0.1.0~alpha-6' ]] ||
+[[ "$MIDNIGHT_DEBIAN_VERSION" == '0.1.0~alpha.1-1' ]] ||
   fail "metadata helper returned the wrong Debian version"
-[[ "$MIDNIGHT_PRODUCT_VERSION" == '0.1.0-alpha' ]] ||
+[[ "$MIDNIGHT_PRODUCT_VERSION" == '0.1.0-alpha.1' ]] ||
   fail "Debian revision leaked into the product version"
 
 # package-deb creates only ignored staging/output paths after the clean-source
@@ -363,10 +363,10 @@ fi
 artifact_source="$test_root/artifact-source"
 artifact_destination="$test_root/artifact-destination"
 mkdir -p "$artifact_source"
-deb_name='midnight_0.1.0~alpha-6_amd64.deb'
-dbgsym_name='midnight-dbgsym_0.1.0~alpha-6_amd64.ddeb'
-changes_name='midnight_0.1.0~alpha-6_amd64.changes'
-buildinfo_name='midnight_0.1.0~alpha-6_amd64.buildinfo'
+deb_name='midnight_0.1.0~alpha.1-1_amd64.deb'
+dbgsym_name='midnight-dbgsym_0.1.0~alpha.1-1_amd64.ddeb'
+changes_name='midnight_0.1.0~alpha.1-1_amd64.changes'
+buildinfo_name='midnight_0.1.0~alpha.1-1_amd64.buildinfo'
 printf 'package\n' >"$artifact_source/$deb_name"
 printf 'debug symbols\n' >"$artifact_source/$dbgsym_name"
 for manifest_name in "$changes_name" "$buildinfo_name"; do
@@ -375,7 +375,7 @@ for manifest_name in "$changes_name" "$buildinfo_name"; do
 done
 
 "$collector_script" "$artifact_source" "$artifact_destination" \
-  '0.1.0~alpha-6' amd64 >/dev/null
+  '0.1.0~alpha.1-1' amd64 >/dev/null
 for artifact_name in "$deb_name" "$dbgsym_name" "$changes_name" "$buildinfo_name"; do
   [[ -s "$artifact_destination/$artifact_name" ]] ||
     fail "collector omitted $artifact_name"
@@ -386,7 +386,7 @@ done
 # than assuming either distro convention.
 debian_artifact_source="$test_root/debian-artifact-source"
 debian_artifact_destination="$test_root/debian-artifact-destination"
-debian_dbgsym_name='midnight-dbgsym_0.1.0~alpha-6_amd64.deb'
+debian_dbgsym_name='midnight-dbgsym_0.1.0~alpha.1-1_amd64.deb'
 mkdir -p "$debian_artifact_source"
 printf 'package\n' >"$debian_artifact_source/$deb_name"
 printf 'debug symbols\n' >"$debian_artifact_source/$debian_dbgsym_name"
@@ -395,7 +395,7 @@ for manifest_name in "$changes_name" "$buildinfo_name"; do
     "$deb_name" "$debian_dbgsym_name" >"$debian_artifact_source/$manifest_name"
 done
 "$collector_script" "$debian_artifact_source" "$debian_artifact_destination" \
-  '0.1.0~alpha-6' amd64 >/dev/null
+  '0.1.0~alpha.1-1' amd64 >/dev/null
 [[ -s "$debian_artifact_destination/$debian_dbgsym_name" ]] ||
   fail "collector omitted Debian .deb dbgsym package"
 
@@ -409,7 +409,7 @@ for manifest_name in "$changes_name" "$buildinfo_name"; do
     "$deb_name" "$dbgsym_name" "$debian_dbgsym_name" >"$ambiguous_source/$manifest_name"
 done
 if "$collector_script" "$ambiguous_source" "$test_root/ambiguous-destination" \
-  '0.1.0~alpha-6' amd64 >/dev/null 2>&1; then
+  '0.1.0~alpha.1-1' amd64 >/dev/null 2>&1; then
   fail "collector accepted ambiguous .ddeb and .deb dbgsym packages"
 fi
 
@@ -421,7 +421,7 @@ for manifest_name in "$changes_name" "$buildinfo_name"; do
     "$deb_name" "$dbgsym_name" >"$missing_source/$manifest_name"
 done
 if "$collector_script" "$missing_source" "$test_root/missing-destination" \
-  '0.1.0~alpha-6' amd64 >/dev/null 2>&1; then
+  '0.1.0~alpha.1-1' amd64 >/dev/null 2>&1; then
   fail "collector accepted an incomplete artifact set"
 fi
 

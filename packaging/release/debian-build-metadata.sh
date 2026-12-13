@@ -116,8 +116,8 @@ upstream_version="${debian_version%-*}"
 debian_revision="${debian_version##*-}"
 product_version="$(printf '%s' "$upstream_version" | tr '~' '-')"
 
-expected_debian_version="${MIDNIGHT_EXPECTED_DEB_VERSION:-0.1.0~alpha-6}"
-expected_product_version="${MIDNIGHT_EXPECTED_PRODUCT_VERSION:-0.1.0-alpha}"
+expected_debian_version="${MIDNIGHT_EXPECTED_DEB_VERSION:-0.1.0~alpha.1-1}"
+expected_product_version="${MIDNIGHT_EXPECTED_PRODUCT_VERSION:-0.1.0-alpha.1}"
 [[ "$debian_version" == "$expected_debian_version" ]] || {
   echo "debian build metadata: package version $debian_version does not match expected $expected_debian_version" >&2
   exit 65
@@ -126,8 +126,8 @@ expected_product_version="${MIDNIGHT_EXPECTED_PRODUCT_VERSION:-0.1.0-alpha}"
   echo "debian build metadata: product version $product_version does not match expected $expected_product_version" >&2
   exit 65
 }
-[[ "$debian_revision" == "6" ]] || {
-  echo "debian build metadata: expected package revision 6, got $debian_revision" >&2
+[[ "$debian_revision" =~ ^[1-9][0-9]*$ ]] || {
+  echo "debian build metadata: expected a positive package revision, got $debian_revision" >&2
   exit 65
 }
 

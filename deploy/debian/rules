@@ -12,9 +12,9 @@ GO := $(shell if command -v go >/dev/null 2>&1; then command -v go; elif [ -x /u
 include /usr/share/dpkg/pkg-info.mk
 
 # Go binaries use SemVer-compatible upstream versions while Debian represents
-# prereleases with "~". The Debian revision (for example the "6" in
-# 0.1.0~alpha-6) is a package rebuild number, not part of the product version,
-# so every alpha-6 package binary still reports 0.1.0-alpha.
+# prereleases with "~". The Debian revision (for example the "1" in
+# 0.1.0~alpha.1-1) is a package rebuild number, not part of the product version,
+# so each binary in this package still reports 0.1.0-alpha.1.
 MIDNIGHT_VERSION ?= $(subst ~,-,$(DEB_VERSION_UPSTREAM))
 # package-deb injects these values explicitly after verifying a clean commit.
 # Keep deterministic git fallbacks for direct debian/rules builds, and fail

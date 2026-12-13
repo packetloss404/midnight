@@ -44,25 +44,52 @@ the environment has no active draft. This small example stages one variable:
 }
 ```
 
-Stage it with a caller-owned replay key:
+Use a human login and one Bash session. Set the endpoint explicitly because
+config sync and changeset commands can choose different defaults. Replace
+the example ID with the document's environment ID and use a fresh sync key.
 
-```sh
-midnight config sync \
-  --file production-sync.json \
-  --endpoint https://midnight.example.com \
-  --idempotency-key sync-production-20260830
+```bash
+export MIDNIGHT_API_BASE=https://midnight.example.com
+env_id=env_01H...
+midnight config sync --api-base "$MIDNIGHT_API_BASE" \
+  --file production-sync.json --idempotency-key sync-production-20260830
 ```
 
-The command validates the envelope locally, sends the document to
-`POST /api/v1alpha/config/sync`, and prints the redaction-safe durable draft.
-Review and transition that exact revision separately:
+Sync validates the envelope locally, sends it to
+`POST /api/v1alpha/config/sync`, and prints the redacted durable draft.
+Review the returned changes and enter the matching `.changeset.revision`.
+Revision numbers continue across drafts.
+
+```bash
+midnight changeset get --environment-id "$env_id"
+read -r -p "Reviewed revision: " revision
+midnight changeset validate --environment-id "$env_id" --revision "$revision"
+```
+
+Stop on any error or unless `.validation.valid` is true. A successful
+validation command only confirms the check ran. Review `.validation.errors`
+and correct any issues before proceeding. Choose **one** transition.
+
+To apply desired state without queuing deployments, run
 
 ```sh
-midnight changeset get --environment-id env_01H...
-midnight changeset validate --environment-id env_01H... --revision 1
-midnight changeset apply --environment-id env_01H... --revision 1 \
-  --idempotency-key apply-production-20260830
+midnight changeset apply --environment-id "$env_id" --revision "$revision" \
+  --idempotency-key "apply-$env_id-r$revision"
 ```
+
+To apply and queue affected deployments, run
+
+```sh
+group_id=$(midnight changeset apply-and-deploy \
+  --environment-id "$env_id" --revision "$revision" \
+  --idempotency-key "deploy-$env_id-r$revision" --output name) &&
+  midnight operation-group get --environment-id "$env_id" --group-id "$group_id"
+```
+
+Inspect the operation group and each service before declaring deployment
+success. A `partial` result can mean some deployments failed to queue after
+the revision was applied. Retry an uncertain transition with the identical
+revision and key. Review any changed draft again and use a new key.
 
 Use `midnight changeset discard` with the same revision and a new idempotency
 key to abandon the draft. Runtime, generated networking, and volume changes

@@ -65,7 +65,7 @@ func (c *PostgresTenantGitHubSourceLinkCoordinator) ListProjectRepositories(
 	}
 	var grants []github.RepositoryGrant
 	var installationAccounts map[int64]string
-	err := c.Pool.WithTxOpts(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadWrite}, func(tx *pg.Tx) error {
+	err := withTenantSnapshot(ctx, c.Pool, pgx.RepeatableRead, func(tx *pg.Tx) error {
 		_, authorization, err := authorizeTenantGitHubProjectInTx(
 			ctx,
 			tx,
@@ -145,7 +145,8 @@ func (c *PostgresTenantGitHubSourceLinkCoordinator) ListProjectRepositoryBranche
 	if err != nil {
 		return nil, err
 	}
-	err = c.Pool.WithTxOpts(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable}, func(tx *pg.Tx) error {
+	// Only the final database recheck is retryable. Never repeat the provider calls.
+	err = withTenantSnapshot(ctx, c.Pool, pgx.Serializable, func(tx *pg.Tx) error {
 		if err := github.LockInstallationInTx(
 			ctx,
 			tx,
@@ -198,7 +199,7 @@ func (c *PostgresTenantGitHubSourceLinkCoordinator) GetServiceLink(
 		return TenantGitHubLinkView{}, err
 	}
 	var link github.DurableServiceLink
-	err := c.Pool.WithTxOpts(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadWrite}, func(tx *pg.Tx) error {
+	err := withTenantSnapshot(ctx, c.Pool, pgx.RepeatableRead, func(tx *pg.Tx) error {
 		_, authorization, err := authorizeTenantGitHubServiceInTx(
 			ctx,
 			tx,
@@ -317,7 +318,7 @@ func (c *PostgresTenantGitHubSourceLinkCoordinator) preflightProjectRepository(
 	request TenantGitHubProjectRepositoryRequest,
 ) (github.RepositoryGrant, error) {
 	var grant github.RepositoryGrant
-	err := c.Pool.WithTxOpts(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadWrite}, func(tx *pg.Tx) error {
+	err := withTenantSnapshot(ctx, c.Pool, pgx.RepeatableRead, func(tx *pg.Tx) error {
 		_, authorization, err := authorizeTenantGitHubProjectInTx(
 			ctx,
 			tx,

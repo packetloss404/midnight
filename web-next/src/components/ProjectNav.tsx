@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 type Props = {
   projectId: string;
   environmentId?: string;
+  inspectingService?: boolean;
   observabilityAvailable?: boolean;
 };
 
@@ -17,6 +18,7 @@ const ITEMS = [
 export function ProjectNav({
   projectId,
   environmentId,
+  inspectingService = false,
   observabilityAvailable = true,
 }: Props) {
   const items = observabilityAvailable
@@ -33,7 +35,10 @@ export function ProjectNav({
           to={item.to}
           params={{ projectId }}
           search={environmentId ? { env: environmentId } : {}}
-          activeOptions={item.exact ? { exact: true } : undefined}
+          activeOptions={{
+            exact: item.exact && !inspectingService,
+            includeSearch: false,
+          }}
           className="whitespace-nowrap rounded-[var(--r-sm)] px-3 py-1.5 text-xs font-medium text-muted transition-colors hover:bg-surface-2 hover:text-text [&.active]:bg-accent-soft [&.active]:text-accent"
         >
           {item.label}

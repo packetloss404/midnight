@@ -31,6 +31,23 @@ import (
 // without the API bearer gate to avoid a chicken-and-egg where the UI needed a
 // token to load before the user could supply one.
 func registerWebUI(mux *http.ServeMux, instanceDomains InstanceDomainSettingsStore) {
+	// Compose can start before the first frontend build. Resolve the index at
+	// request time for an explicit disk bundle, including after a rebuild
+	// replaces the hashed assets. Keep immutable embedded builds in memory.
+	if explicit := strings.TrimSpace(os.Getenv(webNextDistDirEnv)); filepath.IsAbs(explicit) {
+		root := os.DirFS(explicit)
+		unavailable := consoleUnavailableHandler("The configured console directory has no readable index.html. Build the console or check MIDNIGHT_WEB_DIST_DIR.")
+		disk := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			spa, ok := spaHandler(root)
+			if !ok {
+				unavailable.ServeHTTP(w, r)
+				return
+			}
+			spa.ServeHTTP(w, r)
+		})
+		mux.Handle("/", configuredDomainLandingHandler(disk, instanceDomains))
+		return
+	}
 	console := resolveWebConsole()
 	var handler http.Handler
 	if console.FS != nil {
@@ -39,7 +56,7 @@ func registerWebUI(mux *http.ServeMux, instanceDomains InstanceDomainSettingsSto
 		}
 	}
 	if handler == nil {
-		handler = consoleUnavailableHandler(console.Problem)
+		handler = consoleUnavailableHandler("Build the console or check MIDNIGHT_WEB_DIST_DIR. See the server startup log for details.")
 	}
 	mux.Handle("/", configuredDomainLandingHandler(handler, instanceDomains))
 }
@@ -193,7 +210,7 @@ func resolveWebConsole() webConsole {
 // (i.e. the SPA has not been built), so the caller can decline to register it.
 func spaHandler(root fs.FS) (http.Handler, bool) {
 	index, err := fs.ReadFile(root, "index.html")
-	if err != nil {
+	if err != nil || len(index) == 0 {
 		return nil, false
 	}
 	fileServer := http.FileServer(http.FS(root))
@@ -208,6 +225,12 @@ func spaHandler(root fs.FS) (http.Handler, bool) {
 			return
 		}
 		rel := path.Clean(strings.TrimPrefix(r.URL.Path, "/"))
+		for _, part := range strings.Split(rel, "/") {
+			if part != "." && strings.HasPrefix(part, ".") {
+				http.NotFound(w, r)
+				return
+			}
+		}
 		if rel == "" || rel == "." {
 			serveSPAIndex(w, index)
 			return
@@ -222,6 +245,12 @@ func spaHandler(root fs.FS) (http.Handler, bool) {
 				fileServer.ServeHTTP(w, r)
 				return
 			}
+		}
+		// A stale import after an upgrade must not receive HTML with a 200.
+		if rel == "assets" || strings.HasPrefix(rel, hashedAssetDir) {
+			w.Header().Set("Cache-Control", "no-store")
+			http.NotFound(w, r)
+			return
 		}
 		serveSPAIndex(w, index)
 	}), true

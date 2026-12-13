@@ -8,6 +8,63 @@ correspond to individual public commits. See [Public Git History](README.md#publ
 
 ## Unreleased
 
+### Planned v0.1.0-alpha.1 · December 12, 2026
+
+First public prerelease candidate, pending review and signing. The Debian
+package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
+
+**Added**
+
+- The CLI can apply a reviewed draft and queue deployments in one request.
+  Use `midnight operation-group get` to inspect per-service outcomes.
+- The [case study](docs/CASE-STUDY.md) explains deployment safety and
+  performance measurements. The [release guide](docs/release-verify.md)
+  separates unsigned builds from signed distribution.
+
+**Fixed**
+
+- Changeset, operation group and GitHub source reads retry transient
+  PostgreSQL conflicts while rechecking the human session and permissions.
+  Changeset views report configuration read failures.
+- A replacement draft no longer reuses a reviewed revision. Refresh open
+  drafts after upgrading. The first creation request still uses revision zero.
+- The local dashboard profile uses the Compose API. Disk-served consoles
+  pick up a completed build, return 404 for missing chunks and keep filesystem
+  paths out of public errors.
+- Opening chat while a service workspace loads no longer lets the inspector
+  close it when the deferred page arrives.
+- Draft actions and review menus remain reachable on small screens. Project
+  navigation and keyboard hints stay legible in the service inspector.
+
+**Performance**
+
+- Route splitting reduced initial JavaScript from 292.35 to about 162 kB gzip
+  in production builds. Deferred screens load on demand.
+- Runtime inventory reads histories in batches of up to 64 deployments and
+  reports event read failures instead of silently dropping metadata.
+
+**Security**
+
+- Updated Go to 1.26.12 and refreshed Go and web dependencies. Removed two
+  obsolete web advisory exceptions.
+- Windows CLI config rewrites now restrict file access to the current user.
+  Existing files get the new protection on their next rewrite.
+- Manual release builds cannot publish. Tag builds verify signed Debian
+  checksums and preserve image indexes with per-component SPDX and SLSA
+  evidence.
+
+**Upgrade and known issues**
+
+No new database migration is required for this candidate relative to the
+December 12 public baseline. Preserve the database, configuration and keys
+before upgrading. Drain outstanding changes, verify the package and follow
+the [install path](docs/install/operator-install-path.md). For rollback,
+retain the previous verified package and a matching backup. Quiesce writers
+before restoring and recheck service health and routing. An older API may
+reuse draft revisions, so re-review pending drafts before any retry.
+Fresh-host acceptance, live provider checks and an off-host
+[restore drill](docs/runbooks/backup-restore.md) remain open.
+
 ### Changed (2026-12-12, agent default model)
 
 - The agent chat and build-failure diagnosis now default to

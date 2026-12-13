@@ -1892,7 +1892,7 @@ func TestChangesetApplyUsesRevisionAndReplayFences(t *testing.T) {
 		if r.Method != http.MethodPost || r.URL.EscapedPath() != "/api/v1alpha/environments/env%2Fprod/changeset/apply" {
 			t.Fatalf("request = %s %s, want changeset apply", r.Method, r.URL.EscapedPath())
 		}
-		if got := r.Header.Get("Authorization"); got != "Bearer changeset-token" {
+		if got := r.Header.Get("Authorization"); got != "Bearer midn_user_changeset-token" {
 			t.Fatalf("Authorization = %q", got)
 		}
 		if got := r.Header.Get("Idempotency-Key"); got != "apply-revision-7" {
@@ -1919,7 +1919,7 @@ func TestChangesetApplyUsesRevisionAndReplayFences(t *testing.T) {
 		"--environment-id", "env/prod",
 		"--revision", "7",
 		"--endpoint", server.URL,
-		"--token", "changeset-token",
+		"--token", "midn_user_changeset-token",
 		"--idempotency-key", "apply-revision-7",
 	}, stdout)
 	if err != nil {

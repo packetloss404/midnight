@@ -16,32 +16,61 @@ This README covers the developer surface end-to-end: **`login` → `link` →
 
 ## Install
 
-Install a standalone archive from the GitHub Release for your platform, verify
-it against the release checksum manifest, then place the binary on `PATH`:
+Build from the [source repository](https://github.com/packetloss404/midnight)
+with Go 1.26.12 or later. No public release is available yet. From the root
+of a local checkout, run
 
 ```sh
-# Replace VERSION and the archive name with the release you downloaded.
-sha256sum --check midnight_VERSION_SHA256SUMS --ignore-missing
-tar -xzf midnight_VERSION_linux_amd64.tar.gz
-mkdir -p "$HOME/.local/bin"
-install -m 0755 midnight "$HOME/.local/bin/midnight"
+go install ./cmd/midnight
 midnight version
 ```
 
-macOS can use `shasum -a 256 --check` in place of `sha256sum`. Windows users
-can verify the archive with `Get-FileHash -Algorithm SHA256` and compare it to
-the matching line in `midnight_VERSION_SHA256SUMS` before extracting the ZIP.
-Protected tag releases carry a Sigstore bundle for the checksum manifest. Verify
-that bundle against the release workflow identity before trusting the SHA-256
-lines; a checksum downloaded from the same compromised location is not a trust
-anchor. Workflow-dispatch smoke artifacts are intentionally unsigned.
+If you need a checkout first, run
+`git clone https://github.com/packetloss404/midnight.git` and
+`cd midnight`. Add the directory reported by `go env GOBIN` to your `PATH`.
+When it is empty, Go defaults to the `bin` directory under `go env GOPATH`.
+Development builds report `0.0.0-dev`.
 
-For source-based installation:
+### Release archives
 
-```sh
-go install github.com/midnight/midnight/cmd/midnight@latest
-midnight version
+After a signed [GitHub Release](https://github.com/packetloss404/midnight/releases)
+exists, follow the [verification guide](../../docs/release-verify.md) to
+confirm the approved tag and reviewed commit independently. Never install
+unsigned workflow-dispatch artifacts. This Linux amd64 example requires
+Bash, GitHub CLI, GNU coreutils and the approved Cosign binary. Run the
+whole block only after the example tag is approved.
+
+```bash
+(
+  set -euo pipefail
+  tag=v0.1.0-alpha.1
+  version=${tag#v}
+  repo=packetloss404/midnight
+  archive="midnight_${version}_linux_amd64.tar.gz"
+  manifest="midnight_${version}_SHA256SUMS"
+  identity="https://github.com/$repo/.github/workflows/release.yml@refs/tags/$tag"
+  work=$(mktemp -d)
+  cd "$work"
+  gh release download "$tag" --repo "$repo" \
+    --pattern "$archive" --pattern "$manifest" --pattern "$manifest.sigstore.json"
+  cosign verify-blob --bundle "$manifest.sigstore.json" \
+    --certificate-identity "$identity" \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com "$manifest"
+  awk -v file="$archive" 'NF == 2 && ($2 == file || $2 == "*" file) { print; n++ }
+    END { if (n != 1) exit 1 }' "$manifest" | sha256sum --check --strict -
+  tar --no-same-owner -xzf "$archive"
+  reported=$(./midnight version)
+  test "$reported" = "$version"
+  mkdir -p "$HOME/.local/bin"
+  install -m 0755 midnight "$HOME/.local/bin/midnight"
+  "$HOME/.local/bin/midnight" version
+)
 ```
+
+On macOS or Windows, use the same exact tag and Cosign verification.
+Compare the platform archive with its unique entry in that authenticated
+manifest using `shasum -a 256` or `Get-FileHash -Algorithm SHA256`.
+Stop before extraction if the entry is absent, ambiguous or mismatched.
 
 GoReleaser produces versioned, checksum-protected archives for `linux/amd64`,
 `linux/arm64`, `darwin/amd64`, `darwin/arm64`, and `windows/amd64`. The
@@ -196,27 +225,59 @@ tracks the installed live proof separately.
 
 ## Reviewed environment changes
 
-The CLI can inspect and transition the durable changeset produced by the
-console or config sync:
+Use a human session from `midnight login` to review the changeset saved by the
+console or config sync. Use the draft revision from `get` when validating and
+applying the same changes. Revisions continue across drafts in an environment.
+After an upgrade, refresh any open draft before applying it.
 
-```sh
-midnight changeset get --environment-id env_prod
-midnight changeset validate --environment-id env_prod --revision 7
-midnight changeset apply \
-  --environment-id env_prod \
-  --revision 7 \
-  --idempotency-key apply-env-prod-r7
-midnight changeset discard \
-  --environment-id env_prod \
-  --revision 7 \
-  --idempotency-key discard-env-prod-r7
+Run the examples in one Bash session. Pin the same server used for
+`config sync` because its default endpoint resolution differs. Enter
+the returned `.changeset.revision` after reviewing the draft.
+
+```bash
+export MIDNIGHT_API_BASE=https://midnight.example.com
+env_id=env_prod
+midnight changeset get --environment-id "$env_id"
+read -r -p "Reviewed revision: " revision
+midnight changeset validate --environment-id "$env_id" --revision "$revision"
 ```
 
-`changeset apply` is deliberately apply-only: it changes desired state without
-queuing a rollout. The API and console also expose the primary atomic Apply &
-Deploy transition and its aggregate operation group. Direct CLI commands for
-those two routes are tracked as `MID-107`; until that lands, use the console or
-generated/API client for the combined workflow.
+Exit code zero means validation ran. Stop on any error or unless
+`.validation.valid` is true. Review `.validation.errors` before applying.
+If validation fails, correct the draft and review the new revision.
+
+```bash
+group_id=$(midnight changeset apply-and-deploy \
+  --environment-id "$env_id" --revision "$revision" \
+  --idempotency-key "deploy-$env_id-r$revision" --output name) &&
+  midnight operation-group get --environment-id "$env_id" --group-id "$group_id"
+```
+
+The CLI sends the reviewed revision in both `expected_revision` and
+`If-Match`. If a timeout leaves the result uncertain, repeat the same
+command with the same key and revision. If the draft changed, review it
+again and use a fresh key.
+
+The initial group reports deployment intake. Use `operation-group get`
+(alias `status`) to check current progress. A successful command means the
+API request succeeded. Inspect the group state and per-service results before
+declaring the rollout complete. A `partial` group can include services whose
+configuration was applied but whose deployments could not be queued.
+Use `--output json` or `--output jsonl` for the complete response. The group
+state is `.operation_group.state` on apply and `.state` on read.
+
+Choose one of these alternatives to apply without queuing a rollout or to
+discard the draft.
+
+```sh
+midnight changeset apply --environment-id "$env_id" --revision "$revision" \
+  --idempotency-key "apply-$env_id-r$revision"
+```
+
+```sh
+midnight changeset discard --environment-id "$env_id" --revision "$revision" \
+  --idempotency-key "discard-$env_id-r$revision"
+```
 
 Human sessions currently cover identity, tenant-scoped project/service/
 environment discovery used by `link`, project creation, ordinary unprotected
@@ -421,6 +482,11 @@ exact directory instead of the OS keyring. This fallback is never selected
 automatically when the native keyring is unavailable, so desktop credential
 writes fail closed rather than silently downgrading storage security. Config
 mutations use a per-config cross-process lock and atomic metadata replacement.
+On Windows, new metadata and fallback credential files receive a protected
+access control list for the current user before any data is written. Use a
+private directory on a filesystem that supports Windows access controls.
+Writes fail if the CLI cannot verify those permissions. Existing files acquire
+the protection when the CLI next replaces them.
 
 Project administrators manage scoped automation credentials with:
 
@@ -583,6 +649,4 @@ Run `midnight --help` to see the command groups. The legacy PKCE recovery-token 
 available only as the explicitly labeled `midnight admin authorize-cli`
 compatibility command. Other operator commands share the same `flag` parser,
 so explicit `--token`, `--api-base`, and `--json` inputs remain available.
-Some legacy-handler leaf commands currently print their complete accepted
-flags only in their usage error rather than Cobra's `--help`; correcting that
-discoverability gap is tracked as `MID-107`.
+Check the installed command's flags with `midnight <group> <command> --help`.

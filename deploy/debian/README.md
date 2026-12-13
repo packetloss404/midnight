@@ -1,23 +1,25 @@
 # Debian Packaging
 
-S02 owns `.deb` package configuration and maintainer scripts.
+This directory contains the package metadata and maintainer scripts.
+Check the installed version with `dpkg-query -W midnight` before an upgrade.
+Package dependencies alone do not establish a supported upgrade path.
 
 ## Version and provenance contract
 
-Private alpha maintenance packages use a Debian revision independently from
-the product version. For example, package `0.1.0~alpha-6` is the sixth Debian
-build of product version `0.1.0-alpha`; every shipped binary must report the
-latter. A package build is accepted only from a clean tracked git commit. Each
-binary records the full commit, commit time, and clean-tree state in Go build
-metadata, while the server exposes the same commit and date through its
-compatibility response.
+The candidate Debian version `0.1.0~alpha.1-1` maps to product version
+`0.1.0-alpha.1` and Debian revision `1`. The older `0.1.0~alpha-6` was
+revision `6` of the earlier `0.1.0-alpha` product. Build from a clean,
+committed, detached Linux checkout. Each binary records the full commit,
+commit time and clean-tree state in Go build metadata. The server exposes
+the same commit and date through its compatibility response.
 
 `make package-deb` retains one complete binary artifact set under
 `build/deb/`: the installable `.deb`, the generated debug-symbol package
 (`.deb` on Debian or `.ddeb` on Ubuntu), and the `.changes` and `.buildinfo`
-manifests that reference both payloads. These private maintenance artifacts are unsigned. Public
-distribution still requires the protected signing workflow and the release
-verification policy in `docs/release-verify.md`.
+manifests that reference both payloads. The output is unsigned.
+Public distribution requires the protected tag workflow and
+[offline signing of the original tag build](../../docs/release-verify.md#offline-signing-handoff).
+Never promote the unsigned dispatch artifacts.
 
 Alpha package layout:
 
@@ -56,11 +58,12 @@ configured, run `midnight-doctor --json --install-readiness --live`, then run
 
 `0.1.0~alpha-2` predates the maintainer-script active-unit snapshot. Upgrade
 that exact installed revision only through the source-tree bridge, passing the
-already-built package as its sole argument:
+verified package as its sole argument. The example uses the planned amd64
+candidate filename. Confirm the actual version and architecture first.
 
 ```sh
 sudo ./deploy/debian/upgrade-alpha2-bridge \
-  "$(pwd)/build/deb/midnight_0.1.0~alpha-6_amd64.deb"
+  "$(pwd)/build/deb/midnight_0.1.0~alpha.1-1_amd64.deb"
 ```
 
 The helper refuses non-root execution, symlink package inputs, a package other

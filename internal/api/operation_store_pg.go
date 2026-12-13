@@ -402,6 +402,25 @@ func (s *PostgresOperationStore) AppendEvent(ctx context.Context, event Operatio
 	return event, nil
 }
 
+func (s *PostgresOperationStore) inventoryEvents(ctx context.Context, ids []orailtypes.ID) (map[orailtypes.ID][]OperationEvent, error) {
+	rows, err := s.Pool.Query(ctx,
+		`SELECT operation_id, message, created_at FROM operation_events
+		 WHERE operation_id = ANY($1::text[]) ORDER BY operation_id, seq`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("inventory events: %w", err)
+	}
+	defer rows.Close()
+	out := make(map[orailtypes.ID][]OperationEvent, len(ids))
+	for rows.Next() {
+		var event OperationEvent
+		if err := rows.Scan(&event.OperationID, &event.Message, &event.CreatedAt); err != nil {
+			return nil, fmt.Errorf("inventory event scan: %w", err)
+		}
+		out[event.OperationID] = append(out[event.OperationID], event)
+	}
+	return out, rows.Err()
+}
+
 // ListEvents returns all events for an operation in seq order.
 func (s *PostgresOperationStore) ListEvents(ctx context.Context, operationID orailtypes.ID) ([]OperationEvent, error) {
 	if err := ctx.Err(); err != nil {

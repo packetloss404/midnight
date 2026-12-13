@@ -19,14 +19,15 @@ func TestNativeKeyringIsDefaultWhenNoConfigOverrideIsSet(t *testing.T) {
 	configHome := t.TempDir()
 	t.Setenv("MIDNIGHT_CONFIG_HOME", "")
 	t.Setenv("HOME", configHome)
+	t.Setenv("USERPROFILE", configHome)
+	path, err := GlobalConfigPath()
+	if err != nil || path != filepath.Join(configHome, GlobalConfigDirName, GlobalConfigFileName) {
+		t.Fatalf("native keyring test must use its temporary home: %v", err)
+	}
 	clearCredentialEnv(t)
 	keyring.MockInit()
 	const secret = "midn_user_native-keyring-secret"
 	if err := SetHumanSession("https://keyring.test", HumanSessionCredential{Token: secret}); err != nil {
-		t.Fatal(err)
-	}
-	path, err := GlobalConfigPath()
-	if err != nil {
 		t.Fatal(err)
 	}
 	metadata, err := os.ReadFile(path)
@@ -74,11 +75,8 @@ func TestCurrentConfigContainsOnlyMetadataReferences(t *testing.T) {
 	if !strings.Contains(string(fallback), secret) {
 		t.Fatal("explicit headless fallback did not persist the credential")
 	}
-	if info, err := os.Stat(filepath.Join(configHome, FallbackCredentialFileName)); err != nil {
-		t.Fatal(err)
-	} else if info.Mode().Perm()&0o077 != 0 {
-		t.Fatalf("fallback credential mode = %v, want owner-only", info.Mode())
-	}
+	assertPrivateConfigFile(t, filepath.Join(configHome, FallbackCredentialFileName))
+	assertPrivateConfigFile(t, filepath.Join(configHome, GlobalConfigFileName))
 }
 
 func TestV2PlaintextMigratesOnSuccessfulMutation(t *testing.T) {

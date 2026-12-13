@@ -105,7 +105,7 @@ func (c *PostgresTenantMutationCoordinator) GetEnvironmentOperationGroup(ctx con
 		return EnvironmentOperationGroup{}, errEnvironmentChangesetNotFound
 	}
 	var group EnvironmentOperationGroup
-	err := c.Pool.WithTxOpts(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx *pg.Tx) error {
+	err := withTenantSnapshot(ctx, c.Pool, pgx.RepeatableRead, func(tx *pg.Tx) error {
 		// Operation groups expose service-scoped deployment and operation
 		// identifiers. Project visibility alone is intentionally insufficient:
 		// deployer-only members may trigger Git automation, but cannot inspect
@@ -162,7 +162,10 @@ func (c *PostgresTenantMutationCoordinator) GetEnvironmentOperationGroup(ctx con
 		group.State = aggregateEnvironmentOperationGroupState(storedState, group.Items)
 		return nil
 	})
-	return group, err
+	if err != nil {
+		return EnvironmentOperationGroup{}, err
+	}
+	return group, nil
 }
 
 // aggregateEnvironmentOperationGroupState keeps intake acceptance separate
