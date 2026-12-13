@@ -76,15 +76,15 @@ func assertNextSteps(t *testing.T, stderr string) {
 // credential removed and terminal control sequences neutralized.
 func TestRunUpFailureReportsRedactedReasonAndNextSteps(t *testing.T) {
 	upFailureServer(t, failedEvent, http.StatusOK,
-		`{"id":"op_1","kind":"deploy","state":"FAILED","code":"BUILD_FAILED",`+
-			`"reason":"step 3 exited 1 using `+upFailureToken+` \u001b]52;c;aGk=\u0007done"}`)
+		`{"id":"op_1","kind":"deploy","state":"FAILED","code":"DEPLOY_CANDIDATE_EXITED",`+
+			`"reason":"container exited with status 1 using `+upFailureToken+` \u001b]52;c;aGk=\u0007done"}`)
 
 	var stdout, stderr bytes.Buffer
 	if code := runUp(nil, &stdout, &stderr); code != 1 {
 		t.Fatalf("exit=%d, want 1; stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
 	assertNextSteps(t, stderr.String())
-	if !strings.Contains(stderr.String(), "midnight up: reason: BUILD_FAILED: step 3 exited 1 using [REDACTED]") {
+	if !strings.Contains(stderr.String(), "midnight up: reason: DEPLOY_CANDIDATE_EXITED: container exited with status 1 using [REDACTED]") {
 		t.Errorf("stderr lacks the redacted reason:\n%s", stderr.String())
 	}
 	if strings.Contains(stderr.String(), upFailureToken) || strings.Contains(stderr.String(), "\x1b") {
@@ -130,7 +130,7 @@ func TestRunUpFailureWithNoEventsAndNoReason(t *testing.T) {
 // exit code still reports the failure.
 func TestRunUpMachineOutputOnFailure(t *testing.T) {
 	upFailureServer(t, failedEvent, http.StatusOK,
-		`{"id":"op_1","kind":"deploy","state":"FAILED","code":"BUILD_FAILED","reason":"step 3 exited 1"}`)
+		`{"id":"op_1","kind":"deploy","state":"FAILED","code":"DEPLOY_CANDIDATE_EXITED","reason":"container exited with status 1"}`)
 
 	var stdout, stderr bytes.Buffer
 	if code := ExecuteCLI([]string{"up", "-o", "json"}, nil, &stdout, &stderr); code != 1 {
@@ -144,8 +144,8 @@ func TestRunUpMachineOutputOnFailure(t *testing.T) {
 		"operation_id":   "op_1",
 		"deployment_id":  "dpl_1",
 		"state":          "FAILED",
-		"failure_code":   "BUILD_FAILED",
-		"failure_reason": "step 3 exited 1",
+		"failure_code":   "DEPLOY_CANDIDATE_EXITED",
+		"failure_reason": "container exited with status 1",
 		"status_command": "midnight deploy status --operation-id op_1",
 		"logs_command":   "midnight deploy logs --operation-id op_1",
 	}

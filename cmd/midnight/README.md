@@ -599,7 +599,7 @@ id, the reason the server recorded and the commands that show more:
 
 ```
 midnight up: deploy failed (operation op_abc)
-midnight up: reason: BUILD_FAILED: step 3 exited 1
+midnight up: reason: DEPLOY_CANDIDATE_EXITED: container exited with status 1
 midnight up: inspect with `midnight deploy status --operation-id op_abc` and `midnight deploy logs --operation-id op_abc`
 ```
 
@@ -621,8 +621,8 @@ id. The JSON document has stable fields:
   "state": "FAILED",              // QUEUED with --detach, SUCCEEDED, FAILED,
                                   // CANCELED, the running state if --timeout
                                   // ends the follow, or UNKNOWN
-  "failure_code": "BUILD_FAILED", // only when recorded
-  "failure_reason": "step 3 exited 1",
+  "failure_code": "DEPLOY_CANDIDATE_EXITED", // only when recorded
+  "failure_reason": "container exited with status 1",
   "status_command": "midnight deploy status --operation-id op_abc",
   "logs_command": "midnight deploy logs --operation-id op_abc"
 }
