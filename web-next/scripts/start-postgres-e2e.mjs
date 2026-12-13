@@ -33,6 +33,16 @@ let stopping = false;
 const runtimeEnabled = process.env.MIDNIGHT_PG_E2E_RUNTIME === "1";
 const runtimeHostId = `browser-e2e-${randomUUID()}`;
 let registryContainer;
+// Workload networks carry project/environment labels but no run id, so the
+// run records which provisioner networks existed before its worker started
+// and removes only those created since. Docker refuses to remove a network
+// that is still in use, which protects any other stack on a shared engine.
+const provisionerNetworks = "label=midnight.managed_by=midnight-network-provisioner";
+let preexistingNetworks;
+async function listProvisionerNetworks() {
+  const { stdout } = await exec("docker", ["network", "ls", "-q", "--no-trunc", "--filter", provisionerNetworks], { timeout: 8_000 });
+  return stdout.split(/\s+/).filter(Boolean);
+}
 async function stopProcess(child) {
   if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
   const exited = once(child, "exit").catch(() => {});
@@ -51,9 +61,12 @@ async function removeRuntimeResources() {
   const ids = await exec("docker", ["ps", "-aq", "--filter", filter], { timeout: 8_000 })
     .then(({ stdout }) => stdout.split(/\s+/).filter(Boolean), () => []);
   if (ids.length) await exec("docker", ["rm", "-f", ...ids], { timeout: 30_000 }).catch(() => {});
-  const networks = await exec("docker", ["network", "ls", "-q", "--filter", filter], { timeout: 8_000 })
-    .then(({ stdout }) => stdout.split(/\s+/).filter(Boolean), () => []);
-  if (networks.length) await exec("docker", ["network", "rm", ...networks], { timeout: 30_000 }).catch(() => {});
+  if (preexistingNetworks) {
+    const created = (await listProvisionerNetworks().catch(() => [])).filter((id) => !preexistingNetworks.has(id));
+    for (const id of created) {
+      await exec("docker", ["network", "rm", id], { timeout: 15_000 }).catch(() => {});
+    }
+  }
   if (registryContainer) await exec("docker", ["rm", "-f", registryContainer], { timeout: 8_000 }).catch(() => {});
 }
 async function stop(code = 0) {
@@ -241,6 +254,7 @@ try {
       // Docker Desktop host cannot reach (see startRuntime).
       MIDNIGHT_REGISTRY_ENDPOINT: runtime.registry,
     });
+    preexistingNetworks = new Set(await listProvisionerNetworks());
     worker = spawn(workerExecutable, ["serve"], { cwd: root, env: workerEnvironment, stdio: "inherit" });
     worker.on("error", (error) => { console.error(error); void stop(1); });
     worker.on("exit", (code) => { if (!stopping) void stop(code || 1); });

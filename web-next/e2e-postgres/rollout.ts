@@ -158,10 +158,11 @@ export function registerRolloutTests(context: RolloutContext) {
     };
     const running = await containers(webId);
     expect(running).toHaveLength(1);
-    const { stdout: inspected } = await exec("docker", ["inspect", "--format", "{{json .Config.Labels}} {{.State.Running}}", running[0]]);
-    const [labelsJSON, isRunning] = inspected.trim().split(" ");
-    const labels = JSON.parse(labelsJSON) as Record<string, string>;
-    expect(isRunning).toBe("true");
+    // One field per call: label values may contain spaces.
+    const inspect = async (format: string) =>
+      (await exec("docker", ["inspect", "--format", format, running[0]])).stdout.trim();
+    const labels = JSON.parse(await inspect("{{json .Config.Labels}}")) as Record<string, string>;
+    expect(await inspect("{{.State.Running}}")).toBe("true");
     expect(labels["midnight.deployment_id"]).toBe(web.deployment_id);
     expect(labels["midnight.image_digest"]).toBe(image.split("@")[1]);
     expect(await containers(idleId)).toHaveLength(0);
