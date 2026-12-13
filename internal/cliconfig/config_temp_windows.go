@@ -40,10 +40,50 @@ func createConfigTemp(path string, mode os.FileMode) (*os.File, error) {
 	file := os.NewFile(uintptr(handle), name)
 	// Some filesystems ignore the descriptor. Fail before writing any data.
 	actual, err := windows.GetSecurityInfo(handle, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
-	if err != nil || actual.String() == "" || actual.String() != sd.String() {
+	if err == nil {
+		err = checkPrivateDACL(actual, user.User.Sid)
+	}
+	if err != nil {
 		_ = file.Close()
 		_ = os.Remove(name)
 		return nil, errors.New("cannot verify private config file permissions")
 	}
 	return file, nil
+}
+
+// checkPrivateDACL reports whether sd grants access to user and nobody else
+// and blocks inheritance. It checks what the DACL allows rather than its
+// SDDL text: NTFS may add control flags such as auto-inherited ("D:PAI")
+// that change the string without granting anyone else access.
+func checkPrivateDACL(sd *windows.SECURITY_DESCRIPTOR, user *windows.SID) error {
+	control, _, err := sd.Control()
+	if err != nil {
+		return err
+	}
+	if control&windows.SE_DACL_PROTECTED == 0 {
+		return errors.New("DACL is not protected from inheritance")
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return err
+	}
+	if dacl == nil || dacl.AceCount == 0 {
+		// A missing DACL grants everyone full access; an empty one locks
+		// out the owner as well.
+		return errors.New("DACL is missing or empty")
+	}
+	for i := uint32(0); i < uint32(dacl.AceCount); i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, i, &ace); err != nil {
+			return err
+		}
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
+			return errors.New("DACL contains an unexpected entry type")
+		}
+		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+		if !sid.Equals(user) {
+			return errors.New("DACL grants access to another principal")
+		}
+	}
+	return nil
 }

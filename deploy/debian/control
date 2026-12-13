@@ -2,7 +2,11 @@ Source: midnight
 Section: admin
 Priority: optional
 Maintainer: Midnight Maintainers <packages@midnight.local>
-Build-Depends: debhelper-compat (= 13), golang-1.26-go (>= 1.26.12~) | golang-go (>= 2:1.26~), nodejs (>= 22), npm (>= 10)
+# Any Go 1.26 bootstraps the build: package-deb sets GOTOOLCHAIN to the exact
+# toolchain go.mod requires. Distributions lag Go point releases (Ubuntu
+# 24.04 ships golang-1.26-go 1.26.8), so a point-release floor here would
+# make the build dependencies unsatisfiable without dpkg-buildpackage -d.
+Build-Depends: debhelper-compat (= 13), golang-1.26-go | golang-go (>= 2:1.26~), nodejs (>= 22), npm (>= 10)
 Standards-Version: 4.6.2
 Homepage: https://deployatmidnight.com
 Vcs-Git: https://github.com/packetloss404/midnight.git

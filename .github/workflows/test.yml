@@ -25,6 +25,18 @@ jobs:
           go-version: '1.26.12'
       - run: go test ./... -race -count=1
 
+  # The CLI's Windows credential-file protection is Windows-only code; the
+  # Linux job above never compiles it.
+  windows-cli-credentials:
+    name: Windows CLI credentials
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12'
+      - run: go test ./internal/cliconfig/ -count=1
+
   integration:
     name: Docker and Postgres integration
     runs-on: ${{ vars.MIDNIGHT_CI_RUNNER || 'ubuntu-24.04' }}
