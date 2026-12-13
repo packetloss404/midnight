@@ -164,7 +164,9 @@ export function registerRolloutTests(context: RolloutContext) {
     const labels = JSON.parse(await inspect("{{json .Config.Labels}}")) as Record<string, string>;
     expect(await inspect("{{.State.Running}}")).toBe("true");
     expect(labels["midnight.deployment_id"]).toBe(web.deployment_id);
-    expect(labels["midnight.image_digest"]).toBe(image.split("@")[1]);
+    // The adapter creates the container from the deployment's own pinned
+    // reference, so Config.Image is the seeded repository@digest exactly.
+    expect(await inspect("{{.Config.Image}}")).toBe(image);
     expect(await containers(idleId)).toHaveLength(0);
   });
 }
