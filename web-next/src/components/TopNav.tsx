@@ -67,9 +67,12 @@ export function TopNav({
     >
       <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 text-[13px]">
         {crumbs.map((crumb, i) => (
-          <span key={`${crumb}-${i}`} className="inline-flex min-w-0 items-center gap-1.5">
+          <span
+            key={`${crumb}-${i}`}
+            className="hidden min-w-0 items-center gap-1.5 last:inline-flex sm:inline-flex"
+          >
             {i > 0 && (
-              <span aria-hidden="true" className="text-subtle">
+              <span aria-hidden="true" className="hidden text-subtle sm:inline">
                 /
               </span>
             )}
@@ -237,7 +240,7 @@ function SelectControl({
         aria-label={ariaLabel}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className={`h-7 max-w-[180px] appearance-none truncate rounded-[var(--r-sm)] border border-line bg-surface ${
+        className={`h-7 max-w-[124px] appearance-none truncate rounded-[var(--r-sm)] border border-line bg-surface sm:max-w-[180px] ${
           dot ? "pl-5" : "pl-2.5"
         } pr-6 text-xs text-text transition-colors hover:border-line-strong focus-visible:outline-none`}
         style={{ fontFamily: "var(--font-mono)" }}

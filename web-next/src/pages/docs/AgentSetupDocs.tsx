@@ -7,26 +7,6 @@ import {
   DocsPage,
 } from "./DocsContent";
 
-const PACKAGE_INSTALL = `# Verify the downloaded release bundle checksum before extracting it.
-RELEASE_BUNDLE="midnight-release-<version>.tar.gz"
-EXPECTED_SHA256="$(awk 'NR == 1 { print $1 }' "$RELEASE_BUNDLE.sha256")"
-printf '%s  %s\\n' "$EXPECTED_SHA256" "$RELEASE_BUNDLE" | sha256sum --check -
-mkdir "midnight-release-<version>"
-tar -xzf "$RELEASE_BUNDLE" -C "midnight-release-<version>"
-cd "midnight-release-<version>"
-
-# Stop unless the repository and project website publish the same real,
-# non-placeholder signing fingerprint. Import that exact trusted key first.
-gpg --keyserver hkps://keys.openpgp.org \\
-  --recv-keys <PUBLISHED_RELEASE_FINGERPRINT>
-gpg --verify \\
-  midnight_<version>_<arch>.deb.asc \\
-  midnight_<version>_<arch>.deb
-
-sudo apt-get update
-sudo apt-get install ./midnight_<version>_<arch>.deb
-sudoedit /etc/midnight/midnight.env`;
-
 const START_SERVICES = `sudo systemctl enable --now \\
   midnight-server midnight-worker midnight-agent midnight-buildkit \\
   midnight-buildkit-worker midnight-registry
@@ -67,11 +47,12 @@ export function AgentSetupDocs() {
       >
         <ol className="m-0 grid gap-3 pl-5 text-xs leading-relaxed text-muted">
           <li>
-            Verify the release bundle checksum, cross-check the release-key fingerprint published by
-            the repository and project website, then verify the detached package signature before
-            running anything as root. The current repository fingerprint file is an untrusted
-            placeholder, so stop until a real matching fingerprint is published. After verification,
-            install the package and review the shared environment file. Supply the Postgres DSN,
+            Stop before installation. No signed public release is available and the current
+            fingerprint is an untrusted placeholder. Follow <code>docs/release-verify.md</code>
+            in the reviewed checkout. Cross-check the published primary fingerprint, verify both
+            manifests with Cosign for the approved tag, and authenticate the signed
+            <code> .changes</code> file and package hashes. Require a passing release report
+            before installing the matching Debian package. Supply the Postgres DSN,
             pinned BuildKit and registry binaries, image trust policy, and route settings required by
             your installation.
           </li>
@@ -87,7 +68,10 @@ export function AgentSetupDocs() {
             environment, and do not enable services while any fatal check remains.
           </li>
         </ol>
-        <CommandBlock label="Install and review" code={PACKAGE_INSTALL} />
+        <p className="m-0 text-xs leading-relaxed text-muted">
+          Follow <code>docs/install/operator-install-path.md</code> for the installation
+          and review <code>/etc/midnight/midnight.env</code> before service startup.
+        </p>
       </DocsCard>
 
       <DocsCard

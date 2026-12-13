@@ -207,7 +207,7 @@ export function AgentDock({ context, storageKeyPrefix = 'midnight.agent', modelN
         onClick={openAgentDock}
         aria-label="Open agent panel"
         data-testid="agent-dock-fab"
-        className="fixed bottom-5 right-5 z-50 inline-flex h-12 w-12 items-center justify-center rounded-full border border-line-strong bg-surface-2 text-lg text-accent shadow-lg transition-colors hover:bg-surface-3"
+        className="fixed bottom-5 right-5 z-50 hidden h-12 w-12 items-center justify-center rounded-full border border-line-strong bg-surface-2 text-lg text-accent shadow-lg transition-colors hover:bg-surface-3 sm:inline-flex"
       >
         <span aria-hidden="true">✦</span>
         {unread && (

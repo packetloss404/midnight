@@ -35,6 +35,8 @@ test("walks the truthful product tour and optionally captures reusable assets", 
   await capture(page, "01-resource-grid.png");
 
   await page.getByRole("button", { name: "Map" }).click();
+  await expect(page.getByRole("navigation", { name: "Project", exact: true })
+    .getByRole("link", { name: "Topology" })).toHaveAttribute("aria-current", "page");
   await expect(
     page.getByRole("region", { name: "Project topology map" }),
   ).toBeVisible();
@@ -88,6 +90,29 @@ test("walks the truthful product tour and optionally captures reusable assets", 
     const video = page.video();
     await page.close();
     await video?.saveAs(join(captureDir, "midnight-console-tour.webm"));
+  }
+});
+
+test("keeps draft actions, navigation and the agent reachable on narrow screens", async ({ page }) => {
+  await openProductTourConsole(page);
+  for (const width of [320, 390, 768]) {
+    await page.setViewportSize({ width, height: 844 });
+    // A visible control can still be covered by the floating agent or draft bar.
+    await page.getByLabel("Advanced change actions").click({ trial: true });
+    await page.getByRole("button", { name: "Apply & deploy" }).click({ trial: true });
+    await page.getByRole("link", { name: "Midnight home" }).click({ trial: true });
+    await page.getByTestId("open-agent-button").click({ trial: true });
+    await page.getByRole("button", { name: "Review", exact: true }).click();
+    const review = page.getByRole("dialog", { name: "Review changes" });
+    await expect(review).toBeVisible();
+    expect(await review.evaluate((panel) => panel.scrollWidth <= panel.clientWidth)).toBe(true);
+    const advanced = page.getByLabel("Advanced change actions");
+    await advanced.click();
+    for (const name of ["Apply without deploying", "Discard saved revision"]) {
+      await expect(page.getByRole("button", { name })).toBeInViewport({ ratio: 1 });
+    }
+    await advanced.click();
+    await page.getByRole("button", { name: "Close review" }).click();
   }
 });
 

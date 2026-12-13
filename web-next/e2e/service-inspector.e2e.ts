@@ -20,6 +20,22 @@ test("keeps resources interactive beside the desktop service inspector", async (
   const inspector = page.getByRole("complementary", { name: "API" });
   await expect(grid).toBeVisible();
   await expect(inspector).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Project", exact: true })
+    .getByRole("link", { name: "Topology" })).toHaveAttribute("aria-current", "page");
+  const tabs = inspector.getByRole("tablist", { name: "Service inspector" });
+  await expect(tabs).toBeVisible();
+  expect(await tabs.evaluate((list) => list.scrollWidth <= list.clientWidth)).toBe(true);
+  const shortcuts = tabs.locator("kbd:visible");
+  await expect(shortcuts).toHaveCount(5);
+  expect(await shortcuts.evaluateAll((hints) =>
+    hints.every((hint) => {
+      const range = document.createRange();
+      range.selectNodeContents(hint);
+      // React may emit more than one text node on a single line.
+      const lines = new Set(Array.from(range.getClientRects(), (rect) => rect.top));
+      return lines.size === 1;
+    }),
+  )).toBe(true);
   await expect(page.locator(".drawer-overlay")).toHaveCount(0);
   await expect(
     inspector.getByRole("heading", { name: "dep_api" }),

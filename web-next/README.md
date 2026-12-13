@@ -106,7 +106,9 @@ server-side turn already submitted. Conversations carry explicit environment
 scope, and mutation consent remains subject to current server authorization.
 Opening chat from a service hides its inspector while preserving that service's
 URL and context. Closing chat restores the inspector for the same service.
-Expanded width is 440 px; the collapsed control is a floating button.
+The expanded panel is up to 440 px wide. Use the top bar to reopen the panel.
+At widths of 640 px and above, a floating shortcut also shows unread activity.
+On smaller screens the bottom edge is reserved for navigation and draft actions.
 
 ### Local mock backend
 

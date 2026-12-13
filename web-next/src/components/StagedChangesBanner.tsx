@@ -421,7 +421,7 @@ export function StagedChangesBanner({
   if (changes.length === 0 && !changeset && activityCount === 0 && !staleRevision) return null;
 
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-4 z-40 flex justify-center px-3 sm:px-4">
+    <div className="pointer-events-none fixed inset-x-0 bottom-16 z-40 flex justify-center px-3 sm:inset-x-16 sm:bottom-4 sm:px-4">
       <div className="grid w-full max-w-3xl gap-2">
         {activityCount > 0 ? (
           <section className="pointer-events-auto ml-auto w-full max-w-md overflow-hidden rounded-[var(--r-lg)] border border-line bg-surface-2 shadow-[var(--shadow-lg)]" aria-label="Activity">
@@ -618,7 +618,9 @@ export function StagedChangesBanner({
                 {changeset ? (
                   <details className="relative">
                     <summary className="cursor-pointer list-none rounded-[var(--r-sm)] border border-line px-2 py-1.5 text-xs text-muted hover:bg-surface-3" aria-label="Advanced change actions">•••</summary>
-                    <div className="absolute bottom-full right-0 z-10 mb-1 grid min-w-48 gap-1 rounded-[var(--r-sm)] border border-line bg-surface-2 p-1.5 shadow-[var(--shadow-lg)]">
+                    <div className={`absolute right-0 z-10 grid min-w-48 gap-1 rounded-[var(--r-sm)] border border-line bg-surface-2 p-1.5 shadow-[var(--shadow-lg)] ${
+                      reviewOpen ? "max-sm:top-full max-sm:mt-1 sm:bottom-full sm:mb-1" : "bottom-full mb-1"
+                    }`}>
                       <button type="button" disabled={revisionActionsBlocked || busy || !durable.data?.validation?.valid || changes.length > 0} onClick={() => apply.mutate()} className="rounded px-2 py-1.5 text-left text-xs text-muted hover:bg-surface-3 disabled:opacity-50">Apply without deploying</button>
                       <button type="button" disabled={revisionActionsBlocked || busy} onClick={() => discard.mutate()} className="rounded px-2 py-1.5 text-left text-xs text-danger hover:bg-danger-soft disabled:opacity-50">Discard saved revision</button>
                     </div>
@@ -767,7 +769,7 @@ export function StagedChangesBanner({
                   >
                     {(list ?? []).map((item) => (
                       <div key={item.id} className="grid gap-1">
-                        <div className="flex items-center gap-2 rounded-[var(--r-sm)] bg-surface px-2.5 py-1.5 text-xs">
+                        <div className="flex flex-wrap items-center gap-2 rounded-[var(--r-sm)] bg-surface px-2.5 py-1.5 text-xs [overflow-wrap:anywhere]">
                           <OpBadge op={item.operation} />
                           <span className="font-mono text-text">{item.name}</span>
                           <span className="text-[9px] uppercase tracking-wider text-subtle">{item.kind}{item.scope ? ` · ${item.scope}` : ""}</span>

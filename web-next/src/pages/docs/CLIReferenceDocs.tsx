@@ -7,16 +7,30 @@ import {
   DocsPage,
 } from "./DocsContent";
 
-const RELEASE_INSTALL = `# Replace VERSION and the archive name with the release you downloaded.
-cosign verify-blob midnight_VERSION_SHA256SUMS \\
-  --bundle midnight_VERSION_SHA256SUMS.sigstore.json \\
-  --certificate-identity-regexp '^https://github\\.com/packetloss404/midnight/\\.github/workflows/release\\.yml@refs/tags/v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$' \\
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
-sha256sum --check midnight_VERSION_SHA256SUMS --ignore-missing
-tar -xzf midnight_VERSION_linux_amd64.tar.gz
-mkdir -p "$HOME/.local/bin"
-install -m 0755 midnight "$HOME/.local/bin/midnight"
-midnight version`;
+const RELEASE_INSTALL = `(
+  set -euo pipefail
+  tag=v0.1.0-alpha.1
+  version=\${tag#v}
+  repo=packetloss404/midnight
+  archive="midnight_\${version}_linux_amd64.tar.gz"
+  manifest="midnight_\${version}_SHA256SUMS"
+  identity="https://github.com/$repo/.github/workflows/release.yml@refs/tags/$tag"
+  work=$(mktemp -d)
+  cd "$work"
+  gh release download "$tag" --repo "$repo" \\
+    --pattern "$archive" --pattern "$manifest" --pattern "$manifest.sigstore.json"
+  cosign verify-blob --bundle "$manifest.sigstore.json" \\
+    --certificate-identity "$identity" \\
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com "$manifest"
+  awk -v file="$archive" 'NF == 2 && ($2 == file || $2 == "*" file) { print; n++ }
+    END { if (n != 1) exit 1 }' "$manifest" | sha256sum --check --strict -
+  tar --no-same-owner -xzf "$archive"
+  reported=$(./midnight version)
+  test "$reported" = "$version"
+  mkdir -p "$HOME/.local/bin"
+  install -m 0755 midnight "$HOME/.local/bin/midnight"
+  "$HOME/.local/bin/midnight" version
+)`;
 
 const HUMAN_WORKFLOW = `midnight login --api-base https://api.midnight.example --email you@example.com
 midnight whoami
@@ -36,17 +50,19 @@ MIDNIGHT_API_BASE=https://api.midnight.example \\
 MIDNIGHT_TOKEN=midn_sa_... \\
 midnight up --detach`;
 
-const CHANGESET_WORKFLOW = `# Stage a strict ID-bound config-as-code document. This does not apply or deploy it.
-midnight config sync --file production-sync.json \
-  --idempotency-key sync-production-20260830
+const STAGE_DRAFT = `export MIDNIGHT_API_BASE=https://midnight.example.com
+env_id=env_01H...
+midnight config sync --api-base "$MIDNIGHT_API_BASE" \\
+  --file production-sync.json --idempotency-key sync-production-20260830`;
 
-# Review and revalidate the exact durable revision.
-midnight changeset get --environment-id env_01H...
-midnight changeset validate --environment-id env_01H... --revision 1
+const REVIEW_DRAFT = `midnight changeset get --environment-id "$env_id"
+read -r -p "Reviewed revision: " revision
+midnight changeset validate --environment-id "$env_id" --revision "$revision"`;
 
-# Apply desired state atomically. Running containers are unchanged.
-midnight changeset apply --environment-id env_01H... --revision 1 \
-  --idempotency-key apply-production-20260830`;
+const DEPLOY_DRAFT = `group_id=$(midnight changeset apply-and-deploy \\
+  --environment-id "$env_id" --revision "$revision" \\
+  --idempotency-key "deploy-$env_id-r$revision" --output name) &&
+  midnight operation-group get --environment-id "$env_id" --group-id "$group_id"`;
 
 const COMMAND_FAMILIES = [
   { term: "login · logout · whoami", detail: "Create, revoke, and inspect the durable human session." },
@@ -61,7 +77,8 @@ const COMMAND_FAMILIES = [
   { term: "token · invitation", detail: "Manage project automation credentials and workspace invitation lifecycles." },
   { term: "monitor · cron", detail: "Manage monitors/channels/deliveries and inspect cron occurrences." },
   { term: "config", detail: "Validate, diff, apply, or synchronize a config-as-code document." },
-  { term: "changeset", detail: "Review, validate, atomically apply, or discard a durable environment draft." },
+  { term: "changeset", detail: "Review, validate, apply, apply-and-deploy, or discard an environment draft." },
+  { term: "operation-group", detail: "Use get or status to inspect deployment progress and per-service outcomes." },
   { term: "audit · admin", detail: "Verify audit evidence or perform explicitly operator-scoped recovery and maintenance." },
 ];
 
@@ -86,31 +103,20 @@ export function CLIReferenceDocs() {
 
       <DocsCard
         title="Install the CLI"
-        description="Release archives include the binary, license, CLI documentation, checksums, and static shell completions."
-        label="Release path"
+        description="No public release is available yet. Build from a trusted source checkout with the Go version pinned in go.mod."
+        label="Source build"
       >
-        <CommandBlock label="Linux archive" code={RELEASE_INSTALL} />
-        <div className="grid gap-2 text-xs leading-relaxed text-muted sm:grid-cols-2">
-          <p className="m-0 rounded-lg border border-line bg-surface-2 p-3">
-            On macOS, use <code>shasum -a 256 --check</code>. On Windows, compare
-            <code> Get-FileHash -Algorithm SHA256</code> with the matching checksum line before
-            extracting the ZIP.
-          </p>
-          <p className="m-0 rounded-lg border border-line bg-surface-2 p-3">
-            Homebrew, Scoop, and npm publication remain operator-gated. Protected GitHub tag
-            archives include a Sigstore bundle; workflow-dispatch smoke artifacts do not.
-          </p>
-        </div>
-        <div className="grid gap-2 border-t border-line pt-3">
-          <h3 className="m-0 text-xs font-semibold text-text">Source installation</h3>
-          <p className="m-0 text-xs leading-relaxed text-muted">
-            For contributors or environments that intentionally trust a local Go toolchain:
-          </p>
-          <CommandBlock
-            label="Source build"
-            code={'go install github.com/midnight/midnight/cmd/midnight@latest\nmidnight version'}
-          />
-        </div>
+        <CommandBlock label="From the checkout root" code={'go install ./cmd/midnight\nmidnight version'} />
+        <p className="m-0 text-xs leading-relaxed text-muted">
+          For a future signed release, independently confirm the exact approved tag and reviewed
+          commit using <code>docs/release-verify.md</code>. Only then run this Linux amd64 example
+          in Bash with GitHub CLI, GNU coreutils and the approved Cosign binary.
+        </p>
+        <CommandBlock label="Signed release only" code={RELEASE_INSTALL} />
+        <p className="m-0 text-xs leading-relaxed text-muted">
+          Homebrew, Scoop, and npm publication remain operator-gated. Never install unsigned
+          workflow-dispatch artifacts.
+        </p>
       </DocsCard>
 
       <DocsCard
@@ -188,11 +194,27 @@ export function CLIReferenceDocs() {
         description="Browser edits and config sync converge on one durable revision for variables, runtime, generated networking, and volumes."
         label="Atomic desired state"
       >
-        <CommandBlock label="Config sync and changeset" code={CHANGESET_WORKFLOW} />
         <p className="m-0 text-xs leading-relaxed text-muted">
-          Apply requires every resource-specific capability represented in the draft and rechecks
-          current versions in one transaction. Use <code>midnight changeset discard</code> with the
-          active revision and a fresh idempotency key to abandon a draft.
+          Use a human login and one Bash session. Config sync and changeset commands can resolve
+          different defaults. Pin the API and use the environment ID from your sync document.
+        </p>
+        <CommandBlock label="Stage only" code={STAGE_DRAFT} />
+        <p className="m-0 text-xs leading-relaxed text-muted">
+          Review the saved changes. Enter the returned <code>.changeset.revision</code> only
+          when it matches the draft you intend to apply.
+        </p>
+        <CommandBlock label="Review and validate" code={REVIEW_DRAFT} />
+        <p className="m-0 text-xs leading-relaxed text-muted">
+          Stop on any error or unless <code>.validation.valid</code> is true. A zero exit code
+          only confirms validation ran. Inspect <code>.validation.errors</code> before proceeding.
+          Use <code>midnight changeset apply</code> for desired state alone or
+          <code> midnight changeset discard</code> to abandon the draft, each with the reviewed
+          revision and a fresh key.
+        </p>
+        <CommandBlock label="Apply and queue deployments" code={DEPLOY_DRAFT} />
+        <p className="m-0 text-xs leading-relaxed text-muted">
+          Inspect group state and each service before declaring success. A partial result can
+          mean configuration was applied but some deployments could not be queued.
         </p>
       </DocsCard>
 
