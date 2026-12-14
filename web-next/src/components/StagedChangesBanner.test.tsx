@@ -7,6 +7,10 @@ import {
   stageChange,
 } from "@/lib/stagedChanges";
 import { StagedChangesBanner } from "./StagedChangesBanner";
+import {
+  recalledOperationGroup,
+  rememberOperationGroup,
+} from "@/lib/operationGroupMemory";
 
 const changesetHook = vi.hoisted(() => ({
   data: { changeset: null as null | Record<string, unknown> },
@@ -55,6 +59,7 @@ afterEach(() => {
   changesetHook.refetch.mockResolvedValue({ data: changesetHook.data });
   vi.clearAllMocks();
   vi.useRealTimers();
+  window.sessionStorage.clear();
 });
 
 describe("StagedChangesBanner", () => {
@@ -393,6 +398,7 @@ describe("StagedChangesBanner", () => {
     expect(screen.getByText("Redeploy")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Apply & deploy" }));
     await waitFor(() => expect(apiMocks.applyAndDeployEnvironmentChangeset).toHaveBeenCalledWith("env-production", 7));
+    expect(recalledOperationGroup("env-production")).toBe("group-7");
     await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ["tenant-service-environment-variables"] }));
     expect(await screen.findByRole("region", { name: "Activity" })).toBeVisible();
     await waitFor(() =>
@@ -720,6 +726,55 @@ describe("StagedChangesBanner", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(bubbleListener).toHaveReturnedWith(true);
     document.removeEventListener("keydown", bubbleListener);
+  });
+
+  it("restores the tab's Apply & Deploy group after a reload", async () => {
+    rememberOperationGroup("env-production", "group-r");
+    apiMocks.getEnvironmentOperationGroup.mockResolvedValue({
+      id: "group-r",
+      environment_id: "env-production",
+      changeset_id: "chg-r",
+      configuration_revision: 4,
+      state: "partial",
+      items: [
+        { service_id: "svc-api", resource_kinds: ["runtime"], requires_deploy: true, deployment_action: "redeploy", intake_state: "queued", deployment_id: "dep-r", operation_id: "op-r", operation_state: "SUCCEEDED", deployment_state: "active" },
+        { service_id: "svc-worker", resource_kinds: ["runtime"], requires_deploy: true, deployment_action: "redeploy", intake_state: "failed", failure_code: "conflict", failure_reason: "no active image" },
+      ],
+      created_at: "2026-09-01T00:00:00Z",
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <StagedChangesBanner environmentId="env-production" serviceLabels={{ "svc-api": "API", "svc-worker": "Worker" }} />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByRole("region", { name: "Activity" })).toBeVisible();
+    await waitFor(() =>
+      expect(apiMocks.getEnvironmentOperationGroup).toHaveBeenCalledWith("env-production", "group-r", expect.any(AbortSignal)),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /activity/i }));
+    expect(await screen.findByText("partial")).toBeVisible();
+    expect(screen.getByText("active")).toBeVisible();
+    expect(screen.getByText("no active image")).toBeVisible();
+  });
+
+  it("forgets a remembered group the server no longer returns", async () => {
+    rememberOperationGroup("env-production", "group-gone");
+    apiMocks.getEnvironmentOperationGroup.mockRejectedValue(
+      new ApiError(404, { error: { code: "NOT_FOUND", message: "operation group not found" } } as never),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <StagedChangesBanner environmentId="env-production" />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => expect(recalledOperationGroup("env-production")).toBeUndefined());
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "Activity" })).not.toBeInTheDocument(),
+    );
   });
 
   it("clears submitted activity when the selected environment changes", async () => {
