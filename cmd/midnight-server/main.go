@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -64,6 +65,13 @@ const memoryModeBanner = "WARNING: storage=memory — ALL DATA IS EPHEMERAL and 
 	"WARNING: install — run with --storage=postgres (or a resolvable $MIDNIGHT_DB_DSN) instead."
 const defaultLogPattern = "*.ndjson"
 const serverShutdownTimeout = 30 * time.Second
+
+// serverShutdownGrace is how long ordinary in-flight requests may finish
+// after a stop signal before their contexts are cancelled. http.Server.Shutdown
+// never cancels request contexts, so without this a single open event stream
+// (deploy events, chat, log tail) holds the stop until serverShutdownTimeout and
+// the process exits 1.
+const serverShutdownGrace = 5 * time.Second
 const serverUpReadTimeout = 5 * time.Minute
 
 func main() {
@@ -144,6 +152,8 @@ func runServe(name string, args []string) error {
 		name, version.Version, cfg.Listen, storage, api.WebConsoleStatus(),
 	)
 	server := newHTTPServer(cfg.Listen, handler)
+	cancelStreams := bindRequestContext(server)
+	defer cancelStreams()
 	serverErr := make(chan error, 1)
 	go func() {
 		serverErr <- server.ListenAndServe()
@@ -158,9 +168,7 @@ func runServe(name string, args []string) error {
 		}
 		return err
 	case <-signalCtx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
-		defer cancel()
-		if err := server.Shutdown(shutdownCtx); err != nil {
+		if err := shutdownHTTPServer(server, cancelStreams, serverShutdownGrace, serverShutdownTimeout); err != nil {
 			return fmt.Errorf("graceful shutdown: %w", err)
 		}
 		err := <-serverErr
@@ -169,6 +177,25 @@ func runServe(name string, args []string) error {
 		}
 		return nil
 	}
+}
+
+// bindRequestContext makes every request context a child of one cancellable
+// context, so long-lived handlers can be told to stop when the server stops.
+func bindRequestContext(server *http.Server) context.CancelFunc {
+	ctx, cancel := context.WithCancel(context.Background())
+	server.BaseContext = func(net.Listener) context.Context { return ctx }
+	return cancel
+}
+
+// shutdownHTTPServer drains the server. Requests get grace to finish on their
+// own; after that cancelStreams ends any that are still open (event streams
+// never finish by themselves) so Shutdown returns well before timeout.
+func shutdownHTTPServer(server *http.Server, cancelStreams context.CancelFunc, grace, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	timer := time.AfterFunc(grace, cancelStreams)
+	defer timer.Stop()
+	return server.Shutdown(ctx)
 }
 
 func newHTTPServer(addr string, handler http.Handler) *http.Server {

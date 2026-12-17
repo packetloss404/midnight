@@ -1,6 +1,9 @@
 package main
 
 import (
+	"bufio"
+	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -112,4 +115,74 @@ type readDeadlineRecorder struct {
 func (r *readDeadlineRecorder) SetReadDeadline(deadline time.Time) error {
 	r.readDeadline = deadline
 	return nil
+}
+
+// An open event stream must not hold a stop until the hard timeout: Shutdown
+// never cancels request contexts, so the server cancels them after the grace.
+func TestShutdownEndsOpenEventStreams(t *testing.T) {
+	streaming := make(chan struct{})
+	server := newHTTPServer("127.0.0.1:0", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(":connected\n\n"))
+		w.(http.Flusher).Flush()
+		close(streaming)
+		<-r.Context().Done()
+	}))
+	cancelStreams := bindRequestContext(server)
+	defer cancelStreams()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(listener) }()
+
+	resp, err := http.Get("http://" + listener.Addr().String() + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	<-streaming
+	if _, err := bufio.NewReader(resp.Body).ReadString('\n'); err != nil {
+		t.Fatalf("read stream preamble: %v", err)
+	}
+
+	started := time.Now()
+	if err := shutdownHTTPServer(server, cancelStreams, 50*time.Millisecond, 10*time.Second); err != nil {
+		t.Fatalf("shutdown with an open stream: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed > 3*time.Second {
+		t.Fatalf("shutdown took %s with one open stream", elapsed)
+	}
+	if err := <-served; err != http.ErrServerClosed {
+		t.Fatalf("Serve returned %v, want ErrServerClosed", err)
+	}
+}
+
+func TestShutdownTimeoutStillBoundsStuckRequests(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	started := make(chan struct{})
+	server := newHTTPServer("127.0.0.1:0", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		close(started)
+		<-release // ignores its context, like a handler that never returns
+	}))
+	cancelStreams := bindRequestContext(server)
+	defer cancelStreams()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = server.Serve(listener) }()
+	go func() {
+		if resp, err := http.Get("http://" + listener.Addr().String() + "/"); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	<-started
+	err = shutdownHTTPServer(server, cancelStreams, 10*time.Millisecond, 200*time.Millisecond)
+	if err != context.DeadlineExceeded {
+		t.Fatalf("shutdown = %v, want deadline exceeded", err)
+	}
 }
