@@ -426,3 +426,50 @@ func TestEnforceAgentVersion(t *testing.T) {
 		t.Fatal("expected empty mismatch")
 	}
 }
+
+func postAgentRegistration(t *testing.T, mux *http.ServeMux, agentID string) {
+	t.Helper()
+	regBody, _ := json.Marshal(agentapi.RegistrationRequest{AgentID: agentID, Version: version.Version, Timestamp: time.Unix(1700_000_000, 0).UTC()})
+	req := httptest.NewRequest(http.MethodPost, AgentRegisterPath, bytes.NewReader(regBody))
+	authorizeAgentRequest(req, "phase1-test-secret")
+	rec := httptest.NewRecorder()
+	wrapWithRequestID(mux).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("register status = %d body = %s", rec.Code, rec.Body.String())
+	}
+}
+
+func postAgentHeartbeat(mux *http.ServeMux, agentID string, sequence uint64) *httptest.ResponseRecorder {
+	hb := agentapi.HeartbeatRequest{AgentID: agentID, Sequence: sequence, Status: "ok", Runtime: "docker", SentAt: time.Unix(1700_000_000, 0).UTC()}
+	hb.HMAC = agentapi.HeartbeatRequestMAC([]byte("phase1-test-secret"), hb)
+	body, _ := json.Marshal(hb)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1alpha/agents/"+agentID+"/heartbeat", bytes.NewReader(body))
+	authorizeAgentRequest(req, "phase1-test-secret")
+	rec := httptest.NewRecorder()
+	wrapWithRequestID(mux).ServeHTTP(rec, req)
+	return rec
+}
+
+// A restarted agent registers again and counts from 1. Its heartbeats must be
+// accepted instead of being rejected as replays of the previous process.
+func TestAgentHeartbeatSequenceRestartsAfterReRegistration(t *testing.T) {
+	mux, _ := newAgentMux(t)
+	postAgentRegistration(t, mux, "agent-restart")
+	if rec := postAgentHeartbeat(mux, "agent-restart", 200); rec.Code != http.StatusOK {
+		t.Fatalf("first process heartbeat = %d body = %s", rec.Code, rec.Body.String())
+	}
+	if rec := postAgentHeartbeat(mux, "agent-restart", 200); rec.Code != http.StatusConflict {
+		t.Fatalf("replay within one registration = %d, want 409", rec.Code)
+	}
+	if rec := postAgentHeartbeat(mux, "agent-restart", 1); rec.Code != http.StatusConflict {
+		t.Fatalf("old sequence before re-registration = %d, want 409", rec.Code)
+	}
+
+	postAgentRegistration(t, mux, "agent-restart")
+	if rec := postAgentHeartbeat(mux, "agent-restart", 1); rec.Code != http.StatusOK {
+		t.Fatalf("heartbeat after re-registration = %d body = %s", rec.Code, rec.Body.String())
+	}
+	if rec := postAgentHeartbeat(mux, "agent-restart", 1); rec.Code != http.StatusConflict {
+		t.Fatalf("replay after re-registration = %d, want 409", rec.Code)
+	}
+}

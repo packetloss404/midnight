@@ -183,6 +183,13 @@ func (r *AgentRegistry) registerHandler(admission *APIAdmissionController) http.
 		}
 		ra.hostname = body.Hostname
 		ra.agentVersion = body.Version
+		// A registering agent is a new process whose sequencers start at 1.
+		// Registration is authenticated and clock-skew bounded, so starting the
+		// replay window over cannot be triggered by a captured heartbeat, and
+		// without it a restarted agent is rejected as a replay (and its host
+		// reported stale) until it passes its previous process's high-water mark.
+		ra.lastSequence = 0
+		ra.lastStatusSeq = 0
 		r.mu.Unlock()
 
 		WriteJSON(w, http.StatusOK, agentapi.RegistrationResponse{
