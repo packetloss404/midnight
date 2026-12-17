@@ -53,6 +53,15 @@ Create the service/environment and its managed public domain first. Human
 sessions use the existing generated HTTP domain; recovery credentials may
 select an existing generated or ownership-verified custom domain. Configure
 external DNS/HTTPS separately. MVP_APP_POLL_ATTEMPTS defaults to 90.
+MVP_PUBLIC_PROBE=http-host (with MVP_INGRESS_URL, for example http://127.0.0.1)
+replaces the public HTTPS probe with an HTTP request that carries
+MVP_PUBLIC_HOST in the Host header, for hosts without public DNS or TLS; it
+does not prove DNS or HTTPS.
+
+surface-agreement runs against a memory server by default. For a package
+install set MIDNIGHT_API_BASE, MIDNIGHT_ACCEPTANCE_EXTERNAL_SERVER=1,
+MVP_SURFACE_TARGET=installed and a human session in MIDNIGHT_API_TOKEN: it
+then skips the synthetic agent steps and asserts the real registered host.
 
 audit requires configured server trust and at least one verified checkpoint.
 If audit-export.jsonl exists, also set MVP_AUDIT_PUBLIC_KEY or
@@ -337,6 +346,26 @@ surface_agreement() {
     cli_auth=(--token "midnight-local-acceptance")
   fi
 
+  # MVP_SURFACE_TARGET=installed runs against a real package install (Postgres,
+  # human accounts, a node agent). It uses the caller's human session, never
+  # sends synthetic agent registrations (those need the agent credential and
+  # would only add a fake host), and asserts the real registered host instead.
+  local surface_installed=0
+  case "${MVP_SURFACE_TARGET:-local}" in
+    local) ;;
+    installed)
+      surface_installed=1
+      case "$MIDNIGHT_API_TOKEN" in
+        midn_user_*) ;;
+        *)
+          echo "surface-agreement: MVP_SURFACE_TARGET=installed requires MIDNIGHT_API_TOKEN to be a human session (midn_user_*)" >&2
+          return 64
+          ;;
+      esac
+      ;;
+    *) echo "surface-agreement: MVP_SURFACE_TARGET must be local or installed" >&2; return 64 ;;
+  esac
+
   api_curl -fsS \
     -H "Content-Type: application/json" \
     -H "Idempotency-Key: surface-project-${suffix}" \
@@ -369,24 +398,31 @@ surface_agreement() {
     tee "$MVP_EVIDENCE_DIR/services-cli.json"
   jq -e --arg id "$service_id" --arg slug "$service_slug" --arg project "$project_id" '.[] | select(.id == $id and .slug == $slug and .project_id == $project)' "$MVP_EVIDENCE_DIR/services-cli.json"
 
-  api_curl -fsS \
-    -H "Content-Type: application/json" \
-    --data "{\"agent_id\":\"${agent_id}\",\"version\":\"0.0.0-dev\",\"hostname\":\"host-${suffix}\"}" \
-    "$MIDNIGHT_API_BASE/api/v1alpha/agents/register" |
-    tee "$MVP_EVIDENCE_DIR/agent-register.json"
-  jq -e --arg id "$agent_id" '.agent_id == $id' "$MVP_EVIDENCE_DIR/agent-register.json"
-  api_curl -fsS \
-    -H "Content-Type: application/json" \
-    --data "{\"agent_id\":\"${agent_id}\",\"route_targets\":[{\"route_name\":\"${service_slug}\",\"deployment_id\":\"dep-${suffix}\",\"instance_id\":\"inst-${suffix}\",\"container_ip\":\"10.0.0.2\",\"internal_service_port\":8080,\"readiness_status\":\"ready\"}],\"drift\":{\"engine_version\":\"docker-test\",\"cgroup_version\":\"v2\"}}" \
-    "$MIDNIGHT_API_BASE/api/v1alpha/agents/${agent_id}/status" |
-    tee "$MVP_EVIDENCE_DIR/agent-status.json"
+  if ((surface_installed == 0)); then
+    api_curl -fsS \
+      -H "Content-Type: application/json" \
+      --data "{\"agent_id\":\"${agent_id}\",\"version\":\"0.0.0-dev\",\"hostname\":\"host-${suffix}\"}" \
+      "$MIDNIGHT_API_BASE/api/v1alpha/agents/register" |
+      tee "$MVP_EVIDENCE_DIR/agent-register.json"
+    jq -e --arg id "$agent_id" '.agent_id == $id' "$MVP_EVIDENCE_DIR/agent-register.json"
+    api_curl -fsS \
+      -H "Content-Type: application/json" \
+      --data "{\"agent_id\":\"${agent_id}\",\"route_targets\":[{\"route_name\":\"${service_slug}\",\"deployment_id\":\"dep-${suffix}\",\"instance_id\":\"inst-${suffix}\",\"container_ip\":\"10.0.0.2\",\"internal_service_port\":8080,\"readiness_status\":\"ready\"}],\"drift\":{\"engine_version\":\"docker-test\",\"cgroup_version\":\"v2\"}}" \
+      "$MIDNIGHT_API_BASE/api/v1alpha/agents/${agent_id}/status" |
+      tee "$MVP_EVIDENCE_DIR/agent-status.json"
+  fi
 
   api_curl -fsS "$MIDNIGHT_API_BASE/api/v1alpha/dashboard/runtime-inventory" |
     tee "$MVP_EVIDENCE_DIR/runtime-inventory-surface.json"
   jq -e --arg id "$project_id" '.projects[] | select(.id == $id)' "$MVP_EVIDENCE_DIR/runtime-inventory-surface.json"
   jq -e --arg id "$service_id" '.services[] | select(.id == $id)' "$MVP_EVIDENCE_DIR/runtime-inventory-surface.json"
-  jq -e --arg id "$agent_id" '.hosts[] | select(.agent_id == $id and (.doctor == "registered" or .doctor == "stale" or .doctor == "ok"))' "$MVP_EVIDENCE_DIR/runtime-inventory-surface.json"
-  jq -e --arg id "$service_id" --arg route "$service_slug" '.routes[] | select(.service_id == $id or .route_name == $route or .route == $route)' "$MVP_EVIDENCE_DIR/runtime-inventory-surface.json"
+  if ((surface_installed == 1)); then
+    jq -e '[.hosts[] | select(.doctor == "ok")] | length >= 1' "$MVP_EVIDENCE_DIR/runtime-inventory-surface.json"
+    jq -e '.routes | type == "array"' "$MVP_EVIDENCE_DIR/runtime-inventory-surface.json"
+  else
+    jq -e --arg id "$agent_id" '.hosts[] | select(.agent_id == $id and (.doctor == "registered" or .doctor == "stale" or .doctor == "ok"))' "$MVP_EVIDENCE_DIR/runtime-inventory-surface.json"
+    jq -e --arg id "$service_id" --arg route "$service_slug" '.routes[] | select(.service_id == $id or .route_name == $route or .route == $route)' "$MVP_EVIDENCE_DIR/runtime-inventory-surface.json"
+  fi
 
   api_curl -fsS \
     -X POST \
@@ -621,8 +657,13 @@ package_template() {
 real_app() {
   choose_curl
   choose_tool JQ_BIN jq jq.exe
-  require_cmd openssl
   require_cmd timeout
+  : "${MVP_PUBLIC_PROBE:=https}"
+  case "$MVP_PUBLIC_PROBE" in
+    https) require_cmd openssl ;;
+    http-host) : "${MVP_INGRESS_URL:?MVP_PUBLIC_PROBE=http-host requires MVP_INGRESS_URL (the ingress address, for example http://127.0.0.1)}" ;;
+    *) echo "real-app: MVP_PUBLIC_PROBE must be https or http-host" >&2; return 64 ;;
+  esac
   : "${MIDNIGHT_API_TOKEN:?real-app requires an explicit API credential}"
   : "${MVP_PROJECT_ID:?set MVP_PROJECT_ID to the destination project}"
   : "${MVP_SERVICE_ID:?set MVP_SERVICE_ID to the destination service}"
@@ -712,6 +753,21 @@ real_app() {
   real_app_select_domain "$MVP_EVIDENCE_DIR/domains-after.json" >"$MVP_EVIDENCE_DIR/domain-after.json"
   jq -e --slurpfile before "$MVP_EVIDENCE_DIR/domain-before.json" \
     '.id == $before[0].id and .apply_state == "ready" and .reachable == true' "$MVP_EVIDENCE_DIR/domain-after.json"
+  if [[ "$MVP_PUBLIC_PROBE" == http-host ]]; then
+    # Hosts without public DNS or a certificate (a lab VM, an air-gapped
+    # install) cannot be probed over HTTPS. Send the managed hostname in the
+    # Host header to the supplied ingress address instead. This proves
+    # Midnight's route and the application response, not DNS or TLS.
+    curl -fsS --max-time 30 -D "$MVP_EVIDENCE_DIR/public-response.headers" \
+      -H "Host: ${MVP_PUBLIC_HOST}" \
+      "${MVP_INGRESS_URL%/}${MVP_PUBLIC_PATH}" \
+      -o "$MVP_EVIDENCE_DIR/public-response.body"
+    grep -Fq -- "$MVP_EXPECTED_RESPONSE" "$MVP_EVIDENCE_DIR/public-response.body"
+    printf 'not probed: MVP_PUBLIC_PROBE=http-host sends the managed hostname in a Host header over HTTP\n' \
+      >"$MVP_EVIDENCE_DIR/public-certificate.txt"
+    echo "real-app: PASS (exact active deployment, ready managed domain, and matching response through the ingress Host header; DNS and HTTPS not probed)"
+    return 0
+  fi
   curl -fsS --max-time 30 -D "$MVP_EVIDENCE_DIR/public-response.headers" \
     "https://${MVP_PUBLIC_HOST}${MVP_PUBLIC_PATH}" \
     -o "$MVP_EVIDENCE_DIR/public-response.body"

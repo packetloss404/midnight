@@ -200,6 +200,22 @@ node agent, container, or ingress, read real application logs, or use a browser;
 it proves API/CLI/projection agreement only. Browser workflows are a separate
 gate described in [feature verification](feature-verification.md).
 
+Against a package install, run the same mode as a human with the real host:
+
+```sh
+export MIDNIGHT_API_BASE="http://127.0.0.1:8080"
+export MIDNIGHT_API_TOKEN="midn_user_..."   # a human session
+export MIDNIGHT_ACCEPTANCE_EXTERNAL_SERVER=1
+export MVP_SURFACE_TARGET=installed
+bash scripts/mvp-acceptance.sh surface-agreement
+```
+
+`installed` sends no synthetic agent registration or status (those need the
+node agent's credential and would only add a fake host). It instead requires
+the installed host's real agent to report `doctor: ok` in the runtime
+inventory. Project, service, operation, audit and CLI agreement checks are the
+same.
+
 Final installed acceptance requires that Dashboard/API/CLI agree on live
 state. The runner's synthetic observations establish only the API/CLI and
 dashboard-projection portion; they do not establish runtime agreement.
@@ -471,6 +487,13 @@ is recorded separately, without private keys. Evidence files include
 `deploy-request.json`, `operation-status.json`, `active-deployment.json`,
 `domain-before.json`, `domain-after.json`, `public-response.body`, and
 `public-certificate.txt`.
+
+On a host without public DNS or a certificate (a lab VM), set
+`MVP_PUBLIC_PROBE=http-host` and `MVP_INGRESS_URL` (for example
+`http://127.0.0.1`). The runner then sends `MVP_PUBLIC_HOST` in the `Host`
+header to the ingress over HTTP instead of probing HTTPS, and records that the
+certificate was not probed. Everything else is unchanged. This does not prove
+DNS or HTTPS; keep that evidence separate, as the install runbook says.
 
 This mode proves the candidate deployment and public response at that time.
 It does not restart the server or roll back; perform and retain those separate
