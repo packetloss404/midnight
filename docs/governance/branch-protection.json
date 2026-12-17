@@ -3,8 +3,8 @@
     {
       "pattern": "main",
       "required_status_checks": [],
-      "required_pull_request_reviews": 1,
-      "require_code_owner_reviews": true,
+      "required_pull_request_reviews": 0,
+      "require_code_owner_reviews": false,
       "require_linear_history": true,
       "allow_force_pushes": false,
       "allow_deletions": false

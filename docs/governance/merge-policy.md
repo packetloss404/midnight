@@ -1,8 +1,9 @@
 # Merge Policy
 
-- Merge only through pull requests.
-- Require CODEOWNERS review for touched areas.
-- Require two approvals for security-sensitive work.
+- The maintainer may merge straight to `main`. Peer review is not required;
+  as of 2026-12-17 `main` has no required pull-request review.
+- Pull requests remain welcome for outside contributions and for work the
+  maintainer wants reviewed.
 - Use the protected-branch baseline in `docs/governance/branch-protection.json`.
 - Keep required status checks empty while GitHub Actions remain manual-only.
 - Do not force-push protected branches.

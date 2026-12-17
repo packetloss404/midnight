@@ -7,8 +7,8 @@ procedure once those prerequisites exist. They are not a release receipt.
 
 ## Before tagging
 
-1. Obtain the required reviews under the [merge policy](governance/merge-policy.md)
-   and verify all CI jobs on the merged commit. Check out that exact commit
+1. Confirm the candidate is on `main` under the [merge policy](governance/merge-policy.md)
+   and verify all CI jobs on that commit. Check out that exact commit
    detached in a clean Linux checkout and run `make release-check` and
    `make package-deb`. The package build rejects a dirty tree, untracked
    web environment files and inherited `VITE_*` overrides.
