@@ -207,14 +207,16 @@ export MIDNIGHT_API_BASE="http://127.0.0.1:8080"
 export MIDNIGHT_API_TOKEN="midn_user_..."   # a human session
 export MIDNIGHT_ACCEPTANCE_EXTERNAL_SERVER=1
 export MVP_SURFACE_TARGET=installed
+export MVP_OPERATION_ID="op_..."   # an existing deploy operation
 bash scripts/mvp-acceptance.sh surface-agreement
 ```
 
 `installed` sends no synthetic agent registration or status (those need the
 node agent's credential and would only add a fake host). It instead requires
 the installed host's real agent to report `doctor: ok` in the runtime
-inventory. Project, service, operation, audit and CLI agreement checks are the
-same.
+inventory, and compares API and CLI on a real deploy operation you name in
+`MVP_OPERATION_ID` (the `_demo` operation exists only in the memory server).
+Project, service, audit and CLI agreement checks are the same.
 
 Final installed acceptance requires that Dashboard/API/CLI agree on live
 state. The runner's synthetic observations establish only the API/CLI and

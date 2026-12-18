@@ -61,7 +61,9 @@ does not prove DNS or HTTPS.
 surface-agreement runs against a memory server by default. For a package
 install set MIDNIGHT_API_BASE, MIDNIGHT_ACCEPTANCE_EXTERNAL_SERVER=1,
 MVP_SURFACE_TARGET=installed and a human session in MIDNIGHT_API_TOKEN: it
-then skips the synthetic agent steps and asserts the real registered host.
+then skips the synthetic agent steps and asserts the real registered host. It
+also needs MVP_OPERATION_ID, an existing deploy operation, because the _demo
+operation exists only in the memory server.
 
 audit requires configured server trust and at least one verified checkpoint.
 If audit-export.jsonl exists, also set MVP_AUDIT_PUBLIC_KEY or
@@ -424,16 +426,27 @@ surface_agreement() {
     jq -e --arg id "$service_id" --arg route "$service_slug" '.routes[] | select(.service_id == $id or .route_name == $route or .route == $route)' "$MVP_EVIDENCE_DIR/runtime-inventory-surface.json"
   fi
 
-  api_curl -fsS \
-    -X POST \
-    -H "Idempotency-Key: surface-operation-${suffix}" \
-    "$MIDNIGHT_API_BASE/api/v1alpha/_demo/long" |
-    tee "$MVP_EVIDENCE_DIR/operation-surface.json"
-  operation_id="$(jq_text '.id' "$MVP_EVIDENCE_DIR/operation-surface.json")"
-  test -n "$operation_id"
-  api_curl -fsS "$MIDNIGHT_API_BASE/api/v1alpha/operations/${operation_id}/logs" |
-    tee "$MVP_EVIDENCE_DIR/operation-logs-api.json"
-  jq -e --arg id "$operation_id" '.operation_id == $id and .operation_events.available == true and ([.app_logs[] | select(.available == false)] | length) >= 3' "$MVP_EVIDENCE_DIR/operation-logs-api.json"
+  if ((surface_installed == 1)); then
+    # The _demo operation lives only in the memory server; a durable install
+    # does not know it. Compare surfaces on a real operation instead.
+    : "${MVP_OPERATION_ID:?MVP_SURFACE_TARGET=installed requires MVP_OPERATION_ID (an existing deploy operation visible to this session)}"
+    [[ "$MVP_OPERATION_ID" =~ ^op_[a-zA-Z0-9_-]+$ ]] || { echo "surface-agreement: MVP_OPERATION_ID must be an operation id" >&2; return 64; }
+    operation_id="$MVP_OPERATION_ID"
+    api_curl -fsS "$MIDNIGHT_API_BASE/api/v1alpha/operations/${operation_id}/logs" |
+      tee "$MVP_EVIDENCE_DIR/operation-logs-api.json"
+    jq -e --arg id "$operation_id" '.operation_id == $id and .operation_events.available == true' "$MVP_EVIDENCE_DIR/operation-logs-api.json"
+  else
+    api_curl -fsS \
+      -X POST \
+      -H "Idempotency-Key: surface-operation-${suffix}" \
+      "$MIDNIGHT_API_BASE/api/v1alpha/_demo/long" |
+      tee "$MVP_EVIDENCE_DIR/operation-surface.json"
+    operation_id="$(jq_text '.id' "$MVP_EVIDENCE_DIR/operation-surface.json")"
+    test -n "$operation_id"
+    api_curl -fsS "$MIDNIGHT_API_BASE/api/v1alpha/operations/${operation_id}/logs" |
+      tee "$MVP_EVIDENCE_DIR/operation-logs-api.json"
+    jq -e --arg id "$operation_id" '.operation_id == $id and .operation_events.available == true and ([.app_logs[] | select(.available == false)] | length) >= 3' "$MVP_EVIDENCE_DIR/operation-logs-api.json"
+  fi
   "$GO_BIN" run ./cmd/midnight deploy status --api-base "$MIDNIGHT_API_BASE" ${cli_auth[@]+"${cli_auth[@]}"} --operation-id "$operation_id" --json |
     tee "$MVP_EVIDENCE_DIR/operation-status-cli.json"
   jq -e --arg id "$operation_id" '.id == $id' "$MVP_EVIDENCE_DIR/operation-status-cli.json"
