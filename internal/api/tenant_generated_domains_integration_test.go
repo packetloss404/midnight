@@ -591,6 +591,48 @@ func TestTenantGeneratedDomainLifecycleAndCurrentActiveAttachment(t *testing.T) 
 			auditCount,
 		)
 	}
+	// MID-121: a converge that lands before instance readiness is recorded must
+	// keep the backends the deploy worker already published for the active
+	// deployment instead of clearing the route.
+	if _, err := pool.Exec(ctx, `
+		UPDATE deployment_instances
+		   SET ready=FALSE, observed_state='starting'
+		 WHERE deployment_id='dep_domain_active'`); err != nil {
+		t.Fatal(err)
+	}
+	earlyConverge := request(
+		member.AccessToken,
+		http.MethodPost,
+		activeCollection,
+		"domain-active-early-converge",
+		`{}`,
+	)
+	if earlyConverge.Code != http.StatusOK {
+		t.Fatalf("early converge=%#v", earlyConverge)
+	}
+	var keptBackends int
+	if err := pool.QueryRow(ctx, `
+		SELECT count(*)
+		  FROM route_backends
+		 WHERE deployment_id='dep_domain_active'
+		   AND ready=TRUE
+		   AND route_id IN (
+		       SELECT route_id FROM service_domain_bindings WHERE domain_id=$1
+		   )`,
+		active.ID,
+	).Scan(&keptBackends); err != nil {
+		t.Fatal(err)
+	}
+	if keptBackends != 2 {
+		t.Fatalf("converge before readiness kept %d backends, want 2", keptBackends)
+	}
+	if _, err := pool.Exec(ctx, `
+		UPDATE deployment_instances
+		   SET ready=TRUE, observed_state='running'
+		 WHERE deployment_id='dep_domain_active'`); err != nil {
+		t.Fatal(err)
+	}
+
 	deployments := NewPostgresDeploymentStore(pool)
 	domainLockTx, err := pool.Inner().Begin(ctx)
 	if err != nil {

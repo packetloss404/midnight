@@ -375,3 +375,33 @@ func TestTenantGeneratedDomainsErrorSentinelsRemainDistinct(t *testing.T) {
 		t.Fatal("tenant generated domain error sentinels must remain distinct")
 	}
 }
+
+func TestMergePublishedRouteBackendsKeepsWorkerPublishedInstances(t *testing.T) {
+	backend := func(id, instance string) router.DurableRouteBackend {
+		return router.DurableRouteBackend{ID: id, InstanceID: instance, DeploymentID: "dep_a", Ready: true}
+	}
+	// Instance readiness not recorded yet: the worker's backend must survive.
+	got := mergePublishedRouteBackends(nil, []router.DurableRouteBackend{backend("bck_pub", "dep_a-r0")})
+	if len(got) != 1 || got[0].ID != "bck_pub" {
+		t.Fatalf("published backend dropped: %#v", got)
+	}
+	// Both known: the derived backend wins and is not duplicated.
+	got = mergePublishedRouteBackends(
+		[]router.DurableRouteBackend{backend("bck_derived", "dep_a-r0")},
+		[]router.DurableRouteBackend{backend("bck_pub", "dep_a-r0")},
+	)
+	if len(got) != 1 || got[0].ID != "bck_derived" {
+		t.Fatalf("duplicate or wrong winner: %#v", got)
+	}
+	// A replica only the worker knows about is added next to a derived one.
+	got = mergePublishedRouteBackends(
+		[]router.DurableRouteBackend{backend("bck_d0", "dep_a-r0")},
+		[]router.DurableRouteBackend{backend("bck_p1", "dep_a-r1")},
+	)
+	if len(got) != 2 {
+		t.Fatalf("merged = %#v, want both replicas", got)
+	}
+	if got := mergePublishedRouteBackends(nil, nil); len(got) != 0 {
+		t.Fatalf("empty merge = %#v", got)
+	}
+}

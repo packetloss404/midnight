@@ -569,6 +569,21 @@ func (c *PostgresTenantMutationCoordinator) convergeExistingTenantGeneratedDomai
 	if err != nil {
 		return TenantGeneratedDomainView{}, err
 	}
+	// The deploy worker publishes a backend as soon as its own probe passes, but
+	// deployment_instances.ready is written a moment later. A converge in that
+	// window used to clear the route's backends and rebuild an empty set; nothing
+	// republishes them, so the route stayed 404 until the next deploy. Keep what
+	// the worker already published for the active deployment.
+	published, err := tenantGeneratedDomainPublishedBackendsInTx(
+		ctx,
+		tx,
+		activeDeploymentID,
+		routeValue,
+	)
+	if err != nil {
+		return TenantGeneratedDomainView{}, err
+	}
+	readyBackends = mergePublishedRouteBackends(readyBackends, published)
 	revision, err := advanceTenantGeneratedRouteGroupInTx(
 		ctx,
 		tx,
@@ -1048,6 +1063,76 @@ func tenantGeneratedDomainReadyBackendsInTx(
 		return nil, err
 	}
 	return out, nil
+}
+
+// tenantGeneratedDomainPublishedBackendsInTx returns the ready backends already
+// published for the route by the given deployment.
+func tenantGeneratedDomainPublishedBackendsInTx(
+	ctx context.Context,
+	tx *pg.Tx,
+	deploymentID string,
+	routeValue router.DurableHTTPRoute,
+) ([]router.DurableRouteBackend, error) {
+	if strings.TrimSpace(deploymentID) == "" {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT id, instance_id, service_url, observed_at
+		  FROM route_backends
+		 WHERE route_id=$1
+		   AND deployment_id=$2
+		   AND ready=TRUE
+		 ORDER BY instance_id
+		 FOR UPDATE`,
+		routeValue.ID,
+		deploymentID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("tenant generated published backends: %w", err)
+	}
+	defer rows.Close()
+	var out []router.DurableRouteBackend
+	for rows.Next() {
+		backend := router.DurableRouteBackend{
+			RouteID:      routeValue.ID,
+			RouteScope:   routeValue.RouteScope,
+			DeploymentID: deploymentID,
+			Ready:        true,
+		}
+		if err := rows.Scan(
+			&backend.ID,
+			&backend.InstanceID,
+			&backend.ServiceURL,
+			&backend.ObservedAt,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, backend)
+	}
+	return out, rows.Err()
+}
+
+// mergePublishedRouteBackends keeps every backend derived from instance
+// readiness and adds published backends of the same deployment whose instance
+// is not in that set yet. Published backends of other deployments are not
+// passed in, so superseded deployments are still dropped.
+func mergePublishedRouteBackends(
+	derived []router.DurableRouteBackend,
+	published []router.DurableRouteBackend,
+) []router.DurableRouteBackend {
+	seen := make(map[string]struct{}, len(derived))
+	for _, backend := range derived {
+		seen[backend.InstanceID] = struct{}{}
+	}
+	out := append([]router.DurableRouteBackend(nil), derived...)
+	for _, backend := range published {
+		if _, ok := seen[backend.InstanceID]; ok {
+			continue
+		}
+		seen[backend.InstanceID] = struct{}{}
+		out = append(out, backend)
+	}
+	return out
 }
 
 func replaceTenantGeneratedDomainBackendsInTx(
