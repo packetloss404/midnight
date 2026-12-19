@@ -123,6 +123,7 @@ The Debian build requires a clean detached Git checkout and a Linux packaging to
 and measured results.
 
 - [Documentation](docs/README.md) · [website](https://deployatmidnight.com) · [historical plans](docs/archive/README.md)
+- [Public site and docs source](website/) · [independent deployments](website/deploy/README.md)
 - [Contributing](CONTRIBUTING.md) · [merge policy](docs/governance/merge-policy.md) · [security reporting](SECURITY.md) · [Apache 2.0 license](LICENSE)
 
 ## Public Git History

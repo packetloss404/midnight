@@ -1,0 +1,16 @@
+www.deployatmidnight.com {
+	redir https://deployatmidnight.com{uri} 308
+}
+
+deployatmidnight.com {
+	encode zstd gzip
+
+	@docs path /docs /docs/* /docs-assets/*
+	handle @docs {
+		reverse_proxy 127.0.0.1:4317
+	}
+
+	handle {
+		reverse_proxy 127.0.0.1:4316
+	}
+}

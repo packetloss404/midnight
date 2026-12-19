@@ -28,6 +28,7 @@
 /schemas/ @packetloss404
 /migrations/ @packetloss404
 /web-next/ @packetloss404
+/website/ @packetloss404
 /dist/ @packetloss404
 /selfhosted-site/ @packetloss404
 /packaging/ @packetloss404

@@ -27,6 +27,7 @@ web-next/node_modules
 web-next/dist
 web-next/test-results
 web-next/playwright-report
+website/
 *.deb
 *.log
 **/*.log

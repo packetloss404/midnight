@@ -1,0 +1,29 @@
+[Unit]
+Description=Midnight public %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=midnight-public
+Group=midnight-public
+WorkingDirectory=/opt/midnight-public/%i/current
+Environment=NODE_ENV=production
+EnvironmentFile=/etc/midnight-public/%i.env
+ExecStart=/usr/bin/npm run start:%i -- --hostname ${HOST} --port ${PORT}
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=20s
+KillSignal=SIGTERM
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target
