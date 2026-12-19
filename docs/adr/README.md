@@ -33,3 +33,4 @@
 | [0041](0041-topology-layouts-and-product-actions.md) | accepted | Durable topology layouts and stable product actions |
 | [0042](0042-usage-showback-and-admission.md) | Accepted | Evidence-backed usage showback and internal admission |
 | [0043](0043-workspace-bound-github-app-setup.md) | Accepted | Bind GitHub App setup to workspace authority and GitHub proof |
+| [0044](0044-independent-public-site-and-docs.md) | Accepted | Build and deploy the public site and docs independently |
