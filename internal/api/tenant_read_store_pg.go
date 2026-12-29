@@ -96,7 +96,7 @@ func (s *PostgresResourceStore) tenantGetService(ctx context.Context, userID str
 	workspaceRoles, projectRoles := tenantRoleNames(identity.CapabilityServiceRead)
 	var service Service
 	err := s.Pool.QueryRow(ctx, `
-		SELECT svc.id,p.id,svc.slug,svc.display_name,svc.created_at,svc.updated_at
+		SELECT svc.id,p.id,svc.slug,svc.display_name,svc.resource_version,svc.created_at,svc.updated_at
 		FROM services svc
 		JOIN projects p ON p.id=svc.project_id AND p.deleted_at IS NULL
 		JOIN workspaces w ON w.id=p.workspace_id AND w.deleted_at IS NULL
@@ -117,7 +117,7 @@ func (s *PostgresResourceStore) tenantGetService(ctx context.Context, userID str
 		    )
 		  )`,
 		userID, string(id), workspaceRoles, projectRoles,
-	).Scan(&service.ID, &service.ProjectID, &service.Slug, &service.DisplayName, &service.CreatedAt, &service.UpdatedAt)
+	).Scan(&service.ID, &service.ProjectID, &service.Slug, &service.DisplayName, &service.ResourceVersion, &service.CreatedAt, &service.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Service{}, ErrResourceNotFound
 	}
@@ -132,7 +132,7 @@ func (s *PostgresResourceStore) tenantGetService(ctx context.Context, userID str
 func (s *PostgresResourceStore) tenantListServices(ctx context.Context, userID string, filter ResourceListFilter) ([]Service, error) {
 	workspaceRoles, projectRoles := tenantRoleNames(identity.CapabilityServiceRead)
 	rows, err := s.Pool.Query(ctx, `
-		SELECT svc.id,p.id,svc.slug,svc.display_name,svc.created_at,svc.updated_at
+		SELECT svc.id,p.id,svc.slug,svc.display_name,svc.resource_version,svc.created_at,svc.updated_at
 		FROM services svc
 		JOIN projects p ON p.id=svc.project_id AND p.deleted_at IS NULL
 		JOIN workspaces w ON w.id=p.workspace_id AND w.deleted_at IS NULL
@@ -163,7 +163,7 @@ func (s *PostgresResourceStore) tenantListServices(ctx context.Context, userID s
 	out := make([]Service, 0)
 	for rows.Next() {
 		var service Service
-		if err := rows.Scan(&service.ID, &service.ProjectID, &service.Slug, &service.DisplayName, &service.CreatedAt, &service.UpdatedAt); err != nil {
+		if err := rows.Scan(&service.ID, &service.ProjectID, &service.Slug, &service.DisplayName, &service.ResourceVersion, &service.CreatedAt, &service.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("tenant service scan: %w", err)
 		}
 		service.CreatedAt = service.CreatedAt.UTC()

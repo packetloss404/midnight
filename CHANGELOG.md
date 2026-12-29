@@ -25,6 +25,11 @@ package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
 
 **Fixed**
 
+- Signed-in users can delete a stopped service from the console and the CLI.
+  The API reported version 0 for every service to human sessions, and
+  `midnight service delete` never sent the version the server requires. A
+  service that changed after it was read is left alone, and a refused delete
+  can be repeated once the cause is resolved.
 - Duplicating an environment keeps the schedule, timeout and retry settings of
   cron services, and keeps background services private. The copy used to turn
   both into ordinary services.

@@ -59,9 +59,9 @@ func confirmCLIDestruction(stdout, stderr io.Writer, command, kind, name string,
 	return 0
 }
 
-// describeCLIDeleteError turns the two server answers a not-yet-shipped
-// delete route can give into one actionable sentence instead of a bare status
-// line. Every other failure is reported verbatim.
+// describeCLIDeleteError turns a lost version race, and the two server answers
+// a not-yet-shipped delete route can give, into one actionable sentence instead
+// of a bare status line. Every other failure is reported verbatim.
 func describeCLIDeleteError(kind string, err error) string {
 	var failure *cliAPIStatusFailure
 	if errors.As(err, &failure) {
@@ -70,6 +70,12 @@ func describeCLIDeleteError(kind string, err error) string {
 		case strings.Contains(status, "405"), strings.Contains(status, "501"):
 			return fmt.Sprintf(
 				"this server does not implement %s deletion yet (%s); upgrade the server or delete from the console",
+				kind,
+				strings.TrimSpace(status),
+			)
+		case strings.Contains(status, "412"):
+			return fmt.Sprintf(
+				"the %s changed after it was read, so nothing was deleted (%s); review it, then run the command again",
 				kind,
 				strings.TrimSpace(status),
 			)
@@ -100,13 +106,40 @@ func runServiceDelete(args []string, stdout, stderr io.Writer) int {
 		return cliUsageExitCode
 	}
 	path := "/api/v1alpha/services/" + url.PathEscape(serviceID)
-	key, err := resolveMutationIdempotencyKey(*f.key, client.token, "service-delete", http.MethodDelete, path, nil)
+	var service cliService
+	if _, err := client.doJSON(http.MethodGet, path, nil, "", &service); err != nil {
+		fmt.Fprintf(stderr, "midnight service delete: read service: %s\n", err)
+		return 1
+	}
+	if service.ResourceVersion < 1 {
+		fmt.Fprintln(stderr, "midnight service delete: this server did not report a service version, so the delete cannot be made safe; upgrade the server")
+		return 1
+	}
+	// The server stores a refusal against its key, and stopping a deployment
+	// does not change the service version. A key derived only from the intent
+	// would replay "still running" after the stop, so a refused attempt must
+	// not keep its key.
+	attempt, err := beginPendingMutationAttempt(
+		*f.key, client.token, "service-delete", http.MethodDelete, path,
+		map[string]int64{"expected_version": service.ResourceVersion},
+	)
 	if err != nil {
 		fmt.Fprintf(stderr, "midnight service delete: prepare retry-safe request: %s\n", err)
 		return cliUsageExitCode
 	}
-	if _, err := client.doJSON(http.MethodDelete, path, nil, key, nil); err != nil {
-		fmt.Fprintf(stderr, "midnight service delete: %s\n", describeCLIDeleteError("service", err))
+	_, requestErr := client.doJSONIfMatch(
+		http.MethodDelete, path, nil, attempt.Key, cliVersionETag(service.ResourceVersion), nil,
+	)
+	if finishErr := attempt.Finish(requestErr); finishErr != nil {
+		fmt.Fprintf(stderr, "midnight service delete: %s\n", finishErr)
+		return 1
+	}
+	if mutationOutcomeUncertain(requestErr) {
+		writeMutationFailure(stderr, "service delete", requestErr, attempt.Key)
+		return 1
+	}
+	if requestErr != nil {
+		fmt.Fprintf(stderr, "midnight service delete: %s\n", describeCLIDeleteError("service", requestErr))
 		return 1
 	}
 	fmt.Fprintf(stdout, "service deleted: %s\n", serviceID)
@@ -121,7 +154,7 @@ type serviceDeleteFlags struct {
 func defineServiceDeleteFlags(fs *flag.FlagSet) serviceDeleteFlags {
 	return serviceDeleteFlags{
 		yes: fs.Bool("yes", false, "skip the interactive confirmation prompt"),
-		key: cliIdempotencyKeyFlag(fs, "stable retry key (derived from the exact delete intent when omitted)"),
+		key: cliIdempotencyKeyFlag(fs, "stable retry key (a pending attempt is reused when omitted)"),
 	}
 }
 

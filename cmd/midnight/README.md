@@ -176,7 +176,7 @@ midnight rollback --previous
 midnight restart
 midnight stop
 midnight remove --deployment-id dep_...
-midnight service delete svc_...   # confirmation required; --yes to skip
+midnight service delete svc_...   # stop it first; confirmation required, --yes to skip
 midnight project delete --yes prj_...
 midnight cancel     # cancel the latest queued/running linked deployment
 midnight unlink     # remove .midnight/project.json

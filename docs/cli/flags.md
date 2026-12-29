@@ -94,6 +94,15 @@ Delete verbs share one confirmation contract:
 - Otherwise the command prints what will be destroyed and requires the exact
   slug or id to be retyped.
 
+`midnight service delete` reads the service after you confirm and sends the
+version it read as `If-Match`. If the service changes in between, the command
+fails, deletes nothing and does not retry. Check the service, then run it
+again. A service that is still running is refused with
+`SERVICE_DELETE_RUNNING`: stop its deployment with `midnight stop`, then repeat
+the command. Each attempt after a refusal uses a new idempotency key, so an
+earlier refusal is not replayed. If the connection drops before the server
+answers, the next run reuses the pending key.
+
 A server that has not shipped a delete route yet answers `405`/`501`; the CLI
 reports that as "this server does not implement … deletion yet" rather than a
 bare status line.

@@ -62,12 +62,15 @@ type cliProject struct {
 }
 
 type cliService struct {
-	ID          string    `json:"id"`
-	ProjectID   string    `json:"project_id"`
-	Slug        string    `json:"slug"`
-	DisplayName string    `json:"display_name"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID          string `json:"id"`
+	ProjectID   string `json:"project_id"`
+	Slug        string `json:"slug"`
+	DisplayName string `json:"display_name"`
+	// ResourceVersion is the validator a delete must quote in If-Match. A
+	// server that does not report one leaves it zero.
+	ResourceVersion int64     `json:"resource_version"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 type cliEnvironmentDuplicateOmission struct {
@@ -1906,9 +1909,8 @@ func applyDeployRuntimeIntent(
 	return &saved, nil
 }
 
-// putServiceConfigIfMatch is a conditional PUT. It exists alongside doJSON
-// because the service-config resource requires a strong If-Match validator,
-// which the generic helper does not carry.
+// putServiceConfigIfMatch is a conditional PUT: the service-config resource
+// requires a strong If-Match validator for the version the caller read.
 func (c *cliAPIClient) putServiceConfigIfMatch(
 	path string,
 	body any,
@@ -1916,40 +1918,8 @@ func (c *cliAPIClient) putServiceConfigIfMatch(
 	version int64,
 	out any,
 ) error {
-	data, err := json.Marshal(body)
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPut, c.baseURL+path, bytes.NewReader(data))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("If-Match", fmt.Sprintf("%q", fmt.Sprintf("%d", version)))
-	if strings.TrimSpace(idempotencyKey) != "" {
-		req.Header.Set("Idempotency-Key", strings.TrimSpace(idempotencyKey))
-	}
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
-	}
-	res, responseBody, err := executeCLIRequest(c.client, req, maxCLIResponseBytes)
-	if err != nil {
-		return err
-	}
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return apiStatusError(http.MethodPut, path, res.Status, responseBody)
-	}
-	if out == nil {
-		return nil
-	}
-	if len(responseBody) == 0 {
-		return errors.New("empty response body")
-	}
-	if err := json.Unmarshal(responseBody, out); err != nil {
-		return &cliResponseDecodeFailure{Err: err}
-	}
-	return nil
+	_, err := c.doJSONIfMatch(http.MethodPut, path, body, idempotencyKey, cliVersionETag(version), out)
+	return err
 }
 
 func runDeployStatus(args []string, stdout, stderr io.Writer) int {
@@ -2211,6 +2181,23 @@ func newCLIAPIClient(cfg *apiCommandConfig) (*cliAPIClient, error) {
 }
 
 func (c *cliAPIClient) doJSON(method, path string, body any, idempotencyKey string, out any) ([]byte, error) {
+	return c.doJSONIfMatch(method, path, body, idempotencyKey, "", out)
+}
+
+// cliVersionETag quotes a resource version as the strong validator the API
+// expects in If-Match.
+func cliVersionETag(version int64) string {
+	return fmt.Sprintf("%q", fmt.Sprintf("%d", version))
+}
+
+// doJSONIfMatch is doJSON with a strong If-Match validator. An empty ifMatch
+// sends an unconditional request.
+func (c *cliAPIClient) doJSONIfMatch(
+	method, path string,
+	body any,
+	idempotencyKey, ifMatch string,
+	out any,
+) ([]byte, error) {
 	var reader io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -2226,6 +2213,9 @@ func (c *cliAPIClient) doJSON(method, path string, body any, idempotencyKey stri
 	req.Header.Set("Accept", "application/json")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if ifMatch != "" {
+		req.Header.Set("If-Match", ifMatch)
 	}
 	if strings.TrimSpace(idempotencyKey) != "" {
 		req.Header.Set("Idempotency-Key", strings.TrimSpace(idempotencyKey))

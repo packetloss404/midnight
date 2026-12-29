@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -125,28 +126,149 @@ func TestStatusHonoursOutputJSON(t *testing.T) {
 	}
 }
 
-func TestServiceDeleteRequiresConfirmation(t *testing.T) {
-	var deletes int
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodDelete {
-			deletes++
-			w.WriteHeader(http.StatusNoContent)
-			return
+// serviceDeleteStub answers the two requests a service delete makes and holds
+// the DELETE to the server's precondition contract: 428 without If-Match, 412
+// when it does not name the current version, and a refusal replayed for a key
+// that was already refused.
+type serviceDeleteStub struct {
+	version int64 // current version; a GET reports it
+	running bool  // refuse with SERVICE_DELETE_RUNNING
+	// afterRead runs once a GET has been answered, to model a concurrent edit.
+	afterRead func(*serviceDeleteStub)
+
+	reads, deletes int
+	keys           []string
+	refused        map[string]bool
+}
+
+func (s *serviceDeleteStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	refuse := func(status int, code, message string) {
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": code, "message": message}})
+	}
+	if r.URL.Path != "/api/v1alpha/services/svc_1" {
+		refuse(http.StatusNotFound, "RESOURCE_NOT_FOUND", "service not found")
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		s.reads++
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "svc_1", "slug": "web", "resource_version": s.version})
+		if s.afterRead != nil {
+			s.afterRead(s)
 		}
-		t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-	}))
-	defer server.Close()
+	case http.MethodDelete:
+		key := r.Header.Get("Idempotency-Key")
+		s.keys = append(s.keys, key)
+		ifMatch := r.Header.Get("If-Match")
+		switch {
+		case ifMatch == "":
+			refuse(http.StatusPreconditionRequired, "PRECONDITION_REQUIRED", "If-Match is required")
+		case ifMatch != fmt.Sprintf(`"%d"`, s.version):
+			refuse(http.StatusPreconditionFailed, "PRECONDITION_FAILED", "service version changed")
+		case s.running || s.refused[key]:
+			if s.refused == nil {
+				s.refused = map[string]bool{}
+			}
+			s.refused[key] = true
+			refuse(http.StatusConflict, "SERVICE_DELETE_RUNNING", "service still has running or in-flight deployment intent")
+		default:
+			s.deletes++
+			_, _ = w.Write([]byte(`{"service_id":"svc_1"}`))
+		}
+	default:
+		refuse(http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed")
+	}
+}
+
+func startServiceDeleteStub(t *testing.T, stub *serviceDeleteStub) {
+	t.Helper()
+	server := httptest.NewServer(stub)
+	t.Cleanup(server.Close)
 	t.Setenv("MIDNIGHT_CONFIG_HOME", t.TempDir())
+	t.Setenv(mutationJournalDirEnv, t.TempDir())
 	t.Setenv(cliconfig.EnvAPIBase, server.URL)
 	t.Setenv(cliconfig.EnvBearerToken, "dev-secret")
 	t.Chdir(t.TempDir())
+}
+
+func TestServiceDeleteSendsTheVersionItRead(t *testing.T) {
+	stub := &serviceDeleteStub{version: 7}
+	startServiceDeleteStub(t, stub)
+
+	code, stdout, stderr := runCLICommandTest(t, runServiceDelete, "", CLIOptions{Yes: true}, "svc_1")
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr)
+	}
+	if stub.deletes != 1 || !strings.Contains(stdout, "service deleted: svc_1") {
+		t.Fatalf("deletes = %d, stdout = %q", stub.deletes, stdout)
+	}
+}
+
+func TestServiceDeleteDoesNotRetryAStaleVersion(t *testing.T) {
+	stub := &serviceDeleteStub{version: 7, afterRead: func(s *serviceDeleteStub) { s.version++ }}
+	startServiceDeleteStub(t, stub)
+
+	code, _, stderr := runCLICommandTest(t, runServiceDelete, "", CLIOptions{Yes: true}, "svc_1")
+	if code != 1 || !strings.Contains(stderr, "changed after it was read, so nothing was deleted") {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr)
+	}
+	if stub.deletes != 0 || stub.reads != 1 || len(stub.keys) != 1 {
+		t.Fatalf("deletes = %d reads = %d attempts = %d, want one read and one refused attempt", stub.deletes, stub.reads, len(stub.keys))
+	}
+}
+
+// Stopping a deployment does not change the service version, so only a new key
+// keeps the server from replaying the refusal it stored for the first attempt.
+func TestServiceDeleteSucceedsAfterARefusalIsResolved(t *testing.T) {
+	stub := &serviceDeleteStub{version: 7, running: true}
+	startServiceDeleteStub(t, stub)
+
+	code, _, stderr := runCLICommandTest(t, runServiceDelete, "", CLIOptions{Yes: true}, "svc_1")
+	if code != 1 || !strings.Contains(stderr, "SERVICE_DELETE_RUNNING") {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr)
+	}
+	stub.running = false
+	code, _, stderr = runCLICommandTest(t, runServiceDelete, "", CLIOptions{Yes: true}, "svc_1")
+	if code != 0 || stub.deletes != 1 {
+		t.Fatalf("exit code = %d, deletes = %d, keys = %q, stderr = %q", code, stub.deletes, stub.keys, stderr)
+	}
+}
+
+func TestServiceDeleteRefusesAServerWithoutAServiceVersion(t *testing.T) {
+	stub := &serviceDeleteStub{}
+	startServiceDeleteStub(t, stub)
+
+	code, _, stderr := runCLICommandTest(t, runServiceDelete, "", CLIOptions{Yes: true}, "svc_1")
+	if code != 1 || !strings.Contains(stderr, "did not report a service version") {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr)
+	}
+	if len(stub.keys) != 0 {
+		t.Fatal("service delete sent a DELETE without a version to quote")
+	}
+}
+
+func TestServiceDeleteReportsAMissingService(t *testing.T) {
+	stub := &serviceDeleteStub{version: 7}
+	startServiceDeleteStub(t, stub)
+
+	code, _, stderr := runCLICommandTest(t, runServiceDelete, "", CLIOptions{Yes: true}, "svc_absent")
+	if code != 1 || !strings.Contains(stderr, "service not found") {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr)
+	}
+}
+
+func TestServiceDeleteRequiresConfirmation(t *testing.T) {
+	stub := &serviceDeleteStub{version: 7}
+	startServiceDeleteStub(t, stub)
 
 	// --no-input without --yes is a usage error, never a silent delete.
 	code, _, stderr := runCLICommandTest(t, runServiceDelete, "", CLIOptions{NoInput: true}, "svc_1")
 	if code != cliUsageExitCode || !strings.Contains(stderr, "--yes is required with --no-input") {
 		t.Fatalf("exit code = %d, stderr = %q", code, stderr)
 	}
-	if deletes != 0 {
+	if stub.deletes != 0 {
 		t.Fatal("service delete issued a request without confirmation")
 	}
 
@@ -155,7 +277,7 @@ func TestServiceDeleteRequiresConfirmation(t *testing.T) {
 	if code == 0 || !strings.Contains(stderr, "confirmation did not match") {
 		t.Fatalf("exit code = %d, stderr = %q", code, stderr)
 	}
-	if deletes != 0 {
+	if stub.deletes != 0 {
 		t.Fatal("service delete issued a request after a mismatched confirmation")
 	}
 
@@ -164,8 +286,8 @@ func TestServiceDeleteRequiresConfirmation(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit code = %d, stderr = %q", code, stderr)
 	}
-	if deletes != 1 || !strings.Contains(stdout, "service deleted: svc_1") {
-		t.Fatalf("deletes = %d, stdout = %q", deletes, stdout)
+	if stub.deletes != 1 || !strings.Contains(stdout, "service deleted: svc_1") {
+		t.Fatalf("deletes = %d, stdout = %q", stub.deletes, stdout)
 	}
 
 	// --yes skips the prompt entirely.
@@ -173,8 +295,8 @@ func TestServiceDeleteRequiresConfirmation(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit code = %d, stderr = %q", code, stderr)
 	}
-	if deletes != 2 {
-		t.Fatalf("deletes = %d, want 2", deletes)
+	if stub.deletes != 2 {
+		t.Fatalf("deletes = %d, want 2", stub.deletes)
 	}
 }
 

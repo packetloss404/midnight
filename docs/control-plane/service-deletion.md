@@ -90,6 +90,9 @@ migration 0016.
   `GET /services/{id}` now publishes as an `ETag` and echoes as
   `resource_version` in the body. A stale validator is `412`; a missing one is
   `428`. A console that has not refreshed cannot delete something that changed.
+  Service reads and lists publish the stored version to human sessions and to
+  the recovery bearer alike. `midnight service delete` reads the service and
+  quotes that version; it reports a `412` and does not retry it.
 - **Idempotency.** Exactly one `Idempotency-Key`. The fingerprint binds the key
   to the concrete service path and to the `expected_version`, so one key cannot
   replay across two services in a project, and reusing a key with a different
@@ -98,7 +101,9 @@ migration 0016.
   `SERVICE_DELETE_BLOCKED`, or `412` result is stored as the exact idempotency
   response and written to the audit chain as a `denied` `service.delete` row in
   the same transaction. Retrying with the same key replays the identical
-  refusal.
+  refusal, even after the cause is resolved, because stopping a deployment does
+  not change the service version. The console and the CLI therefore use a new
+  key for each attempt that follows a refusal.
 
 ## Response
 
