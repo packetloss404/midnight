@@ -20,6 +20,10 @@ func (s *publishingOperationStore) inventoryEvents(ctx context.Context, ids []or
 	return inventoryEvents(ctx, s.OperationStore, ids)
 }
 
+func (s *publishingOperationStore) runtimeActionDeploymentID(ctx context.Context, operationID orailtypes.ID) (string, error) {
+	return runtimeActionDeploymentID(ctx, s.OperationStore, operationID)
+}
+
 // NewPublishingOperationStore returns a wrapper that publishes appended
 // events to the supplied hub.
 func newPublishingOperationStore(inner OperationStore, hub *operationStreamHub) OperationStore {

@@ -106,7 +106,18 @@ func writeOperationLogs(w http.ResponseWriter, r *http.Request, operationStore O
 		// free-form telemetry and must never widen this filter.
 		deploymentIDs = []string{scope.DeploymentID}
 	} else {
-		deploymentIDs = deploymentIDsFromOperationEvents(events)
+		// Stop, restart and remove name their deployment in a durable row, not
+		// in a deployment_id= event field. That row wins over any event text.
+		deploymentID, err := runtimeActionDeploymentID(r.Context(), operationStore, operationID)
+		if err != nil {
+			writeRequestError(w, r, http.StatusInternalServerError, failurecodes.InternalError, "operation deployment lookup failed", map[string]any{"operation_id": operationID})
+			return
+		}
+		if deploymentID != "" {
+			deploymentIDs = []string{deploymentID}
+		} else {
+			deploymentIDs = deploymentIDsFromOperationEvents(events)
+		}
 	}
 	appLogs := queryAppLogSurfaces(logStore, cursorCodec, operationID, deploymentIDs, query)
 	platformLogs := queryPlatformLogSurfaces(logStore, cursorCodec, operationID, query)

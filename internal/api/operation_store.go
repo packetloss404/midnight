@@ -90,6 +90,26 @@ func (s *ObservedOperationStore) inventoryEvents(ctx context.Context, ids []orai
 	return inventoryEvents(ctx, s.OperationStore, ids)
 }
 
+// Stop, restart and remove run under their own operation, which is linked to
+// its deployment only through deployment_runtime_actions. Stores that hold that
+// link implement this reader; wrappers must delegate it explicitly.
+type runtimeActionDeploymentReader interface {
+	runtimeActionDeploymentID(context.Context, orailtypes.ID) (string, error)
+}
+
+// runtimeActionDeploymentID returns the deployment a runtime action operation
+// acts on, or an empty string when the operation is not a runtime action.
+func runtimeActionDeploymentID(ctx context.Context, store OperationStore, operationID orailtypes.ID) (string, error) {
+	if reader, ok := store.(runtimeActionDeploymentReader); ok {
+		return reader.runtimeActionDeploymentID(ctx, operationID)
+	}
+	return "", nil
+}
+
+func (s *ObservedOperationStore) runtimeActionDeploymentID(ctx context.Context, operationID orailtypes.ID) (string, error) {
+	return runtimeActionDeploymentID(ctx, s.OperationStore, operationID)
+}
+
 // OperationLifecycleObserver receives best-effort notifications when an
 // operation transitions to a terminal lifecycle state. Implementations MUST
 // be non-blocking with respect to the FSM (return promptly, do work in a

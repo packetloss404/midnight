@@ -46,6 +46,10 @@ package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
   `404 OPERATION_NOT_FOUND`, so a script waiting for a stop never saw it finish.
   Operations in projects or restricted environments they cannot access stay
   hidden.
+- An operator token that reads the logs of a stop, restart or remove operation
+  gets the build, runtime and HTTP logs of the deployment it acts on, as
+  signed-in users do. `GET /api/v1alpha/operations/{id}/logs` used to return
+  none of them.
 - Applying a volume restore keeps the backup schedules of the service. They
   used to stay on the replaced volume, so the restored one was never backed up
   again. Volumes restored before this fix still need their schedule added.

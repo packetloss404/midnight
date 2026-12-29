@@ -421,6 +421,21 @@ func (s *PostgresOperationStore) inventoryEvents(ctx context.Context, ids []orai
 	return out, rows.Err()
 }
 
+func (s *PostgresOperationStore) runtimeActionDeploymentID(ctx context.Context, operationID orailtypes.ID) (string, error) {
+	var deploymentID string
+	err := s.Pool.QueryRow(ctx,
+		`SELECT deployment_id FROM deployment_runtime_actions WHERE operation_id = $1`,
+		string(operationID),
+	).Scan(&deploymentID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("runtime action deployment: %w", err)
+	}
+	return deploymentID, nil
+}
+
 // ListEvents returns all events for an operation in seq order.
 func (s *PostgresOperationStore) ListEvents(ctx context.Context, operationID orailtypes.ID) ([]OperationEvent, error) {
 	if err := ctx.Err(); err != nil {
