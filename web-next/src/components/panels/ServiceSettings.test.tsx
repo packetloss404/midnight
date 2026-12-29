@@ -52,6 +52,8 @@ const settings = vi.hoisted(() => ({
 		replicas: 1,
 		overlap_enabled: true,
 		drain_grace_seconds: 20,
+		cpu_limit_millicores: 0,
+		memory_limit_mib: 0,
 		runtime_kind: "service",
 		cron_schedule: "",
 		cron_timeout_seconds: 600,
@@ -390,6 +392,40 @@ describe("ServiceSettings durable config editor", () => {
 		).toBeInTheDocument();
 		expect(settings.requestedConfigs).toHaveLength(0);
 		expect(settings.accessCalls.at(-1)).toMatchObject({ enabled: false });
+	});
+
+	it("saves CPU as millicores and memory as MiB, and clears back to no limit", async () => {
+		const user = userEvent.setup();
+		render(
+			<ServiceSettings
+				authority="human"
+				mode="runtime"
+				serviceId="svc_web"
+				environmentId="env_prod"
+				projectId="prj_1"
+			/>,
+		);
+		const cpu = screen.getByLabelText(/CPU limit \(cores\)/);
+		const memory = screen.getByLabelText(/Memory limit \(MiB\)/);
+		const save = screen.getByRole("button", { name: "Save desired config" });
+		expect(cpu).toHaveValue(0);
+		expect(memory).toHaveValue(0);
+
+		await user.clear(cpu);
+		await user.type(cpu, "0.25");
+		await user.clear(memory);
+		await user.type(memory, "512");
+		await user.click(save);
+		expect(settings.mutate.mock.calls[0]?.[0]).toMatchObject({
+			config: { cpu_limit_millicores: 250, memory_limit_mib: 512 },
+		});
+
+		await user.clear(cpu);
+		await user.clear(memory);
+		await user.click(save);
+		expect(settings.mutate.mock.calls[1]?.[0]).toMatchObject({
+			config: { cpu_limit_millicores: 0, memory_limit_mib: 0 },
+		});
 	});
 
 	it("edits cron intent and automatically applies the server-required one-off constraints", async () => {

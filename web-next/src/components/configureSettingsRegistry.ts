@@ -32,6 +32,8 @@ export const CONFIGURE_SETTINGS = [
   setting("runtime.kind", "Runtime kind", "Run as a service, worker, or scheduled job.", "runtime", ["worker", "service", "cron", "job"], ["Runtime kind"]),
   setting("runtime.port", "Target port", "Set the application port Midnight routes to.", "runtime", ["listen", "backend", "network"], ["Target port"]),
   setting("runtime.replicas", "Replicas", "Choose how many service instances should run.", "runtime", ["scale", "instances", "horizontal"], ["Replicas"]),
+  setting("runtime.cpu", "CPU limit", "Cap the CPU each instance can use.", "runtime", ["resources", "cores", "vcpu", "throttle"], ["CPU limit (cores)"]),
+  setting("runtime.memory", "Memory limit", "Cap the memory each instance can use.", "runtime", ["resources", "ram", "oom"], ["Memory limit (MiB)"]),
   setting("runtime.cron", "Cron schedule", "Schedule recurring one-off runs in UTC.", "runtime", ["scheduled", "job", "timer"], ["Schedule (UTC)"]),
   setting("runtime.health", "Health check", "Configure how Midnight decides an instance is ready.", "runtime", ["probe", "readiness", "path", "tcp"], ["Health check"]),
   setting("runtime.restart", "Restart policy", "Control automatic restarts after a process exits.", "runtime", ["retry", "failure", "recovery"], ["Restart policy"]),

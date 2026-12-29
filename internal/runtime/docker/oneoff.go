@@ -150,6 +150,9 @@ func (a *Adapter) createOneOff(ctx context.Context, request runtime.OneOffReques
 
 	hc := HardenedHostConfig()
 	hc.RestartPolicy = container.RestartPolicy{Name: container.RestartPolicyDisabled}
+	// A migration or cron run shares the host with every other service, so it
+	// gets the same cap as the service it belongs to.
+	applyResourceLimits(hc, req)
 	// Do not call applyScheduleMounts: persistent data is intentionally
 	// unavailable to migration commands.
 	netCfg, err := a.buildOneOffNetworkingConfig(ctx, req)

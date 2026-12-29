@@ -175,6 +175,8 @@ type EnvironmentRuntimeSpec struct {
 	Replicas              int    `json:"replicas"`
 	OverlapEnabled        bool   `json:"overlap_enabled"`
 	DrainGraceSeconds     int64  `json:"drain_grace_seconds"`
+	CPULimitMillicores    int    `json:"cpu_limit_millicores"`
+	MemoryLimitMiB        int    `json:"memory_limit_mib"`
 	RuntimeKind           string `json:"runtime_kind"`
 	CronSchedule          string `json:"cron_schedule"`
 	CronTimeoutSeconds    int64  `json:"cron_timeout_seconds"`

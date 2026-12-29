@@ -30,8 +30,7 @@ func TestInstanceDomainSettingsMigrationContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	manifest := string(manifestBytes)
-	if !strings.Contains(manifest, "schema_version: 72") ||
-		!strings.Contains(manifest, "- version: 72\n    name: instance_domain_settings") {
+	if !strings.Contains(manifest, "- version: 72\n    name: instance_domain_settings") {
 		t.Fatal("manifest does not register migration 72")
 	}
 }

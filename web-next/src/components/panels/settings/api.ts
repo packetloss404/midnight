@@ -25,6 +25,10 @@ export type ServiceEnvironmentConfig = {
 	replicas: number;
 	overlap_enabled: boolean;
 	drain_grace_seconds: number;
+	/** Thousandths of a core per instance; zero means no limit. */
+	cpu_limit_millicores: number;
+	/** MiB per instance; zero means no limit. */
+	memory_limit_mib: number;
 	runtime_kind: "service" | "background" | "cron";
 	cron_schedule: string;
 	cron_timeout_seconds: number;
@@ -262,6 +266,8 @@ function validateServiceConfigResponse(
 		!isIntegerInRange(config.replicas, 1, 50) ||
 		typeof config.overlap_enabled !== "boolean" ||
 		!isIntegerInRange(config.drain_grace_seconds, 1) ||
+		!isIntegerInRange(config.cpu_limit_millicores, 0) ||
+		!isIntegerInRange(config.memory_limit_mib, 0) ||
 		!isIntegerInRange(config.cron_timeout_seconds, 1) ||
 		!isIntegerInRange(config.cron_max_attempts, 1) ||
 		!isIntegerInRange(config.cron_retry_delay_seconds, 1) ||

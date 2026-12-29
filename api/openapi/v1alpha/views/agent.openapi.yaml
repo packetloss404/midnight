@@ -1300,6 +1300,8 @@ components:
         replicas: {type: integer, minimum: 0, maximum: 50}
         overlap_enabled: {type: boolean}
         drain_grace_seconds: {type: integer, format: int64, minimum: 0, maximum: 3600}
+        cpu_limit_millicores: {type: integer, minimum: 0, maximum: 1024000, description: CPU cap for each instance in thousandths of a core. Zero means no limit; otherwise at least 10.}
+        memory_limit_mib: {type: integer, minimum: 0, maximum: 1048576, description: Hard memory cap for each instance in MiB. Zero means no limit; otherwise at least 16.}
         runtime_kind: {type: string, enum: [service, background, cron]}
         cron_schedule: {type: string}
         cron_timeout_seconds: {type: integer, format: int64, minimum: 0, maximum: 86400}
@@ -6582,6 +6584,8 @@ components:
         - replicas
         - overlap_enabled
         - drain_grace_seconds
+        - cpu_limit_millicores
+        - memory_limit_mib
         - runtime_kind
         - cron_schedule
         - cron_timeout_seconds
@@ -6665,6 +6669,20 @@ components:
           format: int64
           minimum: 1
           maximum: 3600
+        cpu_limit_millicores:
+          type: integer
+          minimum: 0
+          maximum: 1024000
+          description: >
+            CPU cap for each instance in thousandths of a core, also applied to its pre-deploy and cron runs. Zero means no limit; otherwise at least 10. Takes effect on the next deployment.
+
+        memory_limit_mib:
+          type: integer
+          minimum: 0
+          maximum: 1048576
+          description: >
+            Hard memory cap for each instance in MiB, also applied to its pre-deploy and cron runs. An instance that exceeds it is killed. Zero means no limit; otherwise at least 16. Takes effect on the next deployment.
+
         runtime_kind:
           type: string
           enum: [service, background, cron]
@@ -6771,6 +6789,20 @@ components:
           minimum: 0
           maximum: 3600
           description: Zero asks the server to apply its default.
+        cpu_limit_millicores:
+          type: integer
+          minimum: 0
+          maximum: 1024000
+          description: >
+            CPU cap for each instance in thousandths of a core, also applied to its pre-deploy and cron runs. Zero means no limit; otherwise at least 10. Takes effect on the next deployment.
+
+        memory_limit_mib:
+          type: integer
+          minimum: 0
+          maximum: 1048576
+          description: >
+            Hard memory cap for each instance in MiB, also applied to its pre-deploy and cron runs. An instance that exceeds it is killed. Zero means no limit; otherwise at least 16. Takes effect on the next deployment.
+
         runtime_kind:
           type: string
           enum: [service, background, cron]

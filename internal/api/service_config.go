@@ -48,6 +48,8 @@ type ServiceConfigView struct {
 	Replicas              int       `json:"replicas"`
 	OverlapEnabled        bool      `json:"overlap_enabled"`
 	DrainGraceSeconds     int64     `json:"drain_grace_seconds"`
+	CPULimitMillicores    int       `json:"cpu_limit_millicores"`
+	MemoryLimitMiB        int       `json:"memory_limit_mib"`
 	RuntimeKind           string    `json:"runtime_kind"`
 	CronSchedule          string    `json:"cron_schedule"`
 	CronTimeoutSeconds    int64     `json:"cron_timeout_seconds"`
@@ -76,6 +78,8 @@ type PutServiceConfigRequest struct {
 	Replicas              int    `json:"replicas"`
 	OverlapEnabled        bool   `json:"overlap_enabled"`
 	DrainGraceSeconds     int64  `json:"drain_grace_seconds"`
+	CPULimitMillicores    int    `json:"cpu_limit_millicores"`
+	MemoryLimitMiB        int    `json:"memory_limit_mib"`
 	RuntimeKind           string `json:"runtime_kind"`
 	CronSchedule          string `json:"cron_schedule"`
 	CronTimeoutSeconds    int64  `json:"cron_timeout_seconds"`
@@ -201,6 +205,7 @@ func putServiceConfig(
 				"version": saved.Version, "builder": saved.Builder,
 				"target_port": saved.TargetPort, "health_kind": saved.HealthKind,
 				"restart_policy": saved.RestartPolicy, "replicas": saved.Replicas,
+				"cpu_limit_millicores": saved.CPULimitMillicores, "memory_limit_mib": saved.MemoryLimitMiB,
 				"runtime_kind": saved.RuntimeKind, "cron_schedule": saved.CronSchedule,
 				"has_build_command":     saved.BuildCommand != "",
 				"has_start_command":     saved.StartCommand != "",
@@ -362,7 +367,8 @@ func serviceConfigFromRequest(
 		HealthInterval: time.Duration(request.HealthIntervalSeconds) * time.Second,
 		RestartPolicy:  request.RestartPolicy, RestartRetries: request.RestartRetries,
 		Replicas: request.Replicas, OverlapEnabled: request.OverlapEnabled,
-		DrainGrace:  time.Duration(request.DrainGraceSeconds) * time.Second,
+		DrainGrace:         time.Duration(request.DrainGraceSeconds) * time.Second,
+		CPULimitMillicores: request.CPULimitMillicores, MemoryLimitMiB: request.MemoryLimitMiB,
 		RuntimeKind: request.RuntimeKind, CronSchedule: request.CronSchedule,
 		CronTimeout:     time.Duration(request.CronTimeoutSeconds) * time.Second,
 		CronMaxAttempts: request.CronMaxAttempts,
@@ -414,8 +420,9 @@ func serviceConfigView(cfg serviceconfig.Config, explicit bool) ServiceConfigVie
 		HealthIntervalSeconds: int64(cfg.HealthInterval / time.Second),
 		RestartPolicy:         cfg.RestartPolicy, RestartRetries: cfg.RestartRetries,
 		Replicas: cfg.Replicas, OverlapEnabled: cfg.OverlapEnabled,
-		DrainGraceSeconds: int64(cfg.DrainGrace / time.Second),
-		RuntimeKind:       cfg.RuntimeKind, CronSchedule: cfg.CronSchedule,
+		DrainGraceSeconds:  int64(cfg.DrainGrace / time.Second),
+		CPULimitMillicores: cfg.CPULimitMillicores, MemoryLimitMiB: cfg.MemoryLimitMiB,
+		RuntimeKind: cfg.RuntimeKind, CronSchedule: cfg.CronSchedule,
 		CronTimeoutSeconds:    int64(cfg.CronTimeout / time.Second),
 		CronMaxAttempts:       cfg.CronMaxAttempts,
 		CronRetryDelaySeconds: int64(cfg.CronRetryDelay / time.Second),

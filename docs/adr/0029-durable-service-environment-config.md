@@ -85,3 +85,23 @@ credentials, GraphQL, and MCP do not inherit the authority. A successful PUT is
 still only saved desired state for a later immutable deployment snapshot; it is
 not a deployment, restart, runtime apply, or proof that the configured runtime
 can execute every saved value.
+
+## Later resource limits
+
+Migration 0073 (2026-12-28) adds `cpu_limit_millicores` and `memory_limit_mib`.
+Zero means no limit and is the default, so existing services keep their
+behavior. Both values cap one instance. Pre-deploy and cron runs share the host
+with every other service, so they get the same caps.
+
+The Docker adapter sets a CFS quota instead of `NanoCpus`, which Docker rejects
+above the host's core count. A CPU limit larger than the machine therefore has
+no effect instead of failing the deployment. `MemorySwap` equals `Memory`, so an
+instance cannot pass its limit by swapping. A stop, start or restart keeps the
+limits the container was created with; a change needs a deployment.
+
+Snapshots are verified by hashing the decoded config again. The two fields are
+therefore left out of the snapshot JSON when they are zero; writing them as zero
+would invalidate every snapshot created before this migration. A binary from
+before this change cannot verify the snapshot of a deployment that has a limit.
+After a rollback, clear the limits and redeploy, or restore the matching
+database backup.

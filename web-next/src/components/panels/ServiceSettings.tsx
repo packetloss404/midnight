@@ -600,6 +600,30 @@ function InstanceSettings({
 						onChange={(value) => update("replicas", value)}
 					/>
 				</div>
+				<div className="grid items-start gap-3 sm:grid-cols-2">
+					<NumberField
+						label="CPU limit (cores)"
+						hint="Cap for each instance; 0.5 is half a core. Zero means no limit."
+						value={draft.cpu_limit_millicores / 1000}
+						min={0}
+						max={1024}
+						step={0.001}
+						onChange={(value) =>
+							update(
+								"cpu_limit_millicores",
+								Math.round(value * 1000),
+							)
+						}
+					/>
+					<NumberField
+						label="Memory limit (MiB)"
+						hint="Hard cap for each instance, at least 16. An instance that exceeds it is killed. Zero means no limit."
+						value={draft.memory_limit_mib}
+						min={0}
+						max={1048576}
+						onChange={(value) => update("memory_limit_mib", value)}
+					/>
+				</div>
 				<div className="grid gap-3 sm:grid-cols-2">
 					<NumberField
 						label="Drain grace (seconds)"
@@ -854,6 +878,8 @@ function configToPut(
 		replicas: config.replicas,
 		overlap_enabled: config.overlap_enabled,
 		drain_grace_seconds: config.drain_grace_seconds,
+		cpu_limit_millicores: config.cpu_limit_millicores,
+		memory_limit_mib: config.memory_limit_mib,
 		runtime_kind: config.runtime_kind,
 		cron_schedule: config.cron_schedule,
 		cron_timeout_seconds: config.cron_timeout_seconds,
@@ -871,6 +897,7 @@ function NumberField({
 	value,
 	min,
 	max,
+	step,
 	disabled,
 	onChange,
 }: {
@@ -879,6 +906,7 @@ function NumberField({
 	value: number;
 	min: number;
 	max: number;
+	step?: number;
 	disabled?: boolean;
 	onChange: (value: number) => void;
 }) {
@@ -889,6 +917,7 @@ function NumberField({
 				value={value}
 				min={min}
 				max={max}
+				step={step}
 				disabled={disabled}
 				onChange={(event) =>
 					onChange(Number(event.currentTarget.value))

@@ -17,6 +17,8 @@ package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
 
 - The CLI can apply a reviewed draft and queue deployments in one request.
   Use `midnight operation-group get` to inspect per-service outcomes.
+- Services can cap the CPU and memory of each instance, including pre-deploy
+  and cron runs, from the console, CLI or API. There is no limit by default.
 - The [case study](docs/CASE-STUDY.md) explains deployment safety and
   performance measurements. The [release guide](docs/release-verify.md)
   separates unsigned builds from signed distribution.
@@ -60,9 +62,10 @@ package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
 
 **Upgrade and known issues**
 
-No new database migration is required for this candidate relative to the
-December 12 public baseline. Preserve the database, configuration and keys
-before upgrading. Drain outstanding changes, verify the package and follow
+Relative to the December 12 public baseline, this candidate adds database
+migration 0073 for service CPU and memory limits. Preserve the database,
+configuration and keys before upgrading. An older binary cannot verify a
+deployment that was created with a limit. Drain outstanding changes, verify the package and follow
 the [install path](docs/install/operator-install-path.md). For rollback,
 retain the previous verified package and a matching backup. Quiesce writers
 before restoring and recheck service health and routing. An older API may

@@ -52,7 +52,14 @@ const (
 	MaxRestartRetries         = 1000
 	// MaxReplicas is an operator cap for the single-host Docker scheduler;
 	// it is not a promise of regional placement or multi-region capacity.
-	MaxReplicas            = 50
+	MaxReplicas = 50
+	// Resource limits are optional: zero means no limit. The minimums are the
+	// smallest values Docker starts a container with (10 millicores is a
+	// 1ms quota per 100ms period); the maximums only reject typos.
+	MinCPULimitMillicores  = 10
+	MaxCPULimitMillicores  = 1024 * 1000
+	MinMemoryLimitMiB      = 16
+	MaxMemoryLimitMiB      = 1 << 20
 	MaxHealthTimeout       = 24 * time.Hour
 	MaxDrainGrace          = time.Hour
 	DefaultDockerfilePath  = "Dockerfile"
@@ -105,6 +112,14 @@ type Config struct {
 	Replicas         int           `json:"replicas"`
 	OverlapEnabled   bool          `json:"overlap_enabled"`
 	DrainGrace       time.Duration `json:"drain_grace"`
+	// CPULimitMillicores and MemoryLimitMiB cap each instance of the service,
+	// including its pre-deploy and cron one-offs. Zero means no limit.
+	//
+	// Both MUST stay omitempty. Deployment snapshots are verified by hashing
+	// this struct's JSON again on read, so emitting a zero would change the
+	// digest of every snapshot written before these fields existed.
+	CPULimitMillicores int `json:"cpu_limit_millicores,omitempty"`
+	MemoryLimitMiB     int `json:"memory_limit_mib,omitempty"`
 	// RuntimeKind selects a long-running service, a private background
 	// service, or a durable UTC cron definition. Cron definitions never
 	// schedule a service container; each due occurrence is a one-off.
@@ -272,6 +287,14 @@ func Validate(in Config) error {
 	if cfg.DrainGrace > MaxDrainGrace {
 		return fmt.Errorf("%w: drain_grace must be at most 1h", ErrInvalid)
 	}
+	if cfg.CPULimitMillicores != 0 &&
+		(cfg.CPULimitMillicores < MinCPULimitMillicores || cfg.CPULimitMillicores > MaxCPULimitMillicores) {
+		return fmt.Errorf("%w: cpu_limit_millicores must be 0 (no limit) or between %d and %d", ErrInvalid, MinCPULimitMillicores, MaxCPULimitMillicores)
+	}
+	if cfg.MemoryLimitMiB != 0 &&
+		(cfg.MemoryLimitMiB < MinMemoryLimitMiB || cfg.MemoryLimitMiB > MaxMemoryLimitMiB) {
+		return fmt.Errorf("%w: memory_limit_mib must be 0 (no limit) or between %d and %d", ErrInvalid, MinMemoryLimitMiB, MaxMemoryLimitMiB)
+	}
 	switch cfg.RuntimeKind {
 	case RuntimeKindService, RuntimeKindBackground:
 		if cfg.CronSchedule != "" {
@@ -374,6 +397,12 @@ type Snapshot struct {
 // proving the deployment and config scopes in PostgreSQL.
 type Resolver interface {
 	ResolveDeployment(ctx context.Context, deploymentID, projectID, environmentID, serviceID string) (Snapshot, error)
+}
+
+// MemoryLimitBytes converts the configured limit to the unit runtimes take.
+// Zero still means no limit.
+func MemoryLimitBytes(cfg Config) int64 {
+	return int64(cfg.MemoryLimitMiB) << 20
 }
 
 // PortConfigured reports that a human chose the application port rather

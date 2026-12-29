@@ -698,6 +698,8 @@ export type EnvironmentRuntimeSpec = {
   replicas: number;
   overlap_enabled: boolean;
   drain_grace_seconds: number;
+  cpu_limit_millicores: number;
+  memory_limit_mib: number;
   runtime_kind: "service" | "background" | "cron";
   cron_schedule: string;
   cron_timeout_seconds: number;

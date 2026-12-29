@@ -607,6 +607,8 @@ func (e Executor) Execute(ctx context.Context, job queue.Job) (ExecutionOutcome,
 	candidate.RestartPolicy = effectiveConfig.RestartPolicy
 	candidate.RestartMaxRetries = effectiveConfig.RestartRetries
 	candidate.Replicas = effectiveConfig.Replicas
+	candidate.CPULimitMillicores = effectiveConfig.CPULimitMillicores
+	candidate.MemoryLimitBytes = serviceconfig.MemoryLimitBytes(effectiveConfig)
 	// All replica identities are deployment-derived. The queue's historical
 	// instance id is ignored so the durable instance row, container label, and
 	// MIDNIGHT_REPLICA_ID agree even on a retry.

@@ -381,6 +381,8 @@ func tenantServiceConfigAuditRow(
 			"health_kind":           cfg.HealthKind,
 			"restart_policy":        cfg.RestartPolicy,
 			"replicas":              cfg.Replicas,
+			"cpu_limit_millicores":  cfg.CPULimitMillicores,
+			"memory_limit_mib":      cfg.MemoryLimitMiB,
 			"runtime_kind":          cfg.RuntimeKind,
 			"cron_schedule":         cfg.CronSchedule,
 			"has_build_command":     cfg.BuildCommand != "",

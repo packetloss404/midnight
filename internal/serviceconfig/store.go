@@ -122,10 +122,11 @@ func (s *Store) put(
 				restart_policy, restart_max_retries, replicas,
 				overlap_enabled, drain_grace_seconds,
 				runtime_kind, cron_schedule, cron_timeout_seconds,
-				cron_max_attempts, cron_retry_delay_seconds, created_at, updated_at
+				cron_max_attempts, cron_retry_delay_seconds,
+				cpu_limit_millicores, memory_limit_mib, created_at, updated_at
 			) VALUES (
 				$1,$2,$3,1,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,
-				$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$26
+				$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$28
 			)
 			ON CONFLICT (service_id, environment_id) DO NOTHING`,
 			cfg.ProjectID, cfg.ServiceID, cfg.EnvironmentID,
@@ -136,7 +137,8 @@ func (s *Store) put(
 			cfg.RestartPolicy, cfg.RestartRetries, cfg.Replicas,
 			cfg.OverlapEnabled, durationSeconds(cfg.DrainGrace), cfg.RuntimeKind,
 			cfg.CronSchedule, durationSeconds(cfg.CronTimeout), cfg.CronMaxAttempts,
-			durationSeconds(cfg.CronRetryDelay), now,
+			durationSeconds(cfg.CronRetryDelay),
+			cfg.CPULimitMillicores, cfg.MemoryLimitMiB, now,
 		)
 		if err != nil {
 			return Config{}, fmt.Errorf("service config insert: %w", err)
@@ -156,8 +158,9 @@ func (s *Store) put(
 			restart_policy=$13, restart_max_retries=$14, replicas=$15,
 			overlap_enabled=$16, drain_grace_seconds=$17, runtime_kind=$18,
 			cron_schedule=$19, cron_timeout_seconds=$20, cron_max_attempts=$21,
-			cron_retry_delay_seconds=$22, version=version+1, updated_at=$23
-		WHERE project_id=$24 AND environment_id=$25 AND service_id=$26 AND version=$27`,
+			cron_retry_delay_seconds=$22, cpu_limit_millicores=$23, memory_limit_mib=$24,
+			version=version+1, updated_at=$25
+		WHERE project_id=$26 AND environment_id=$27 AND service_id=$28 AND version=$29`,
 		cfg.RootDirectory, cfg.Builder, cfg.DockerfilePath, cfg.BuildCommand,
 		cfg.StartCommand, cfg.PredeployCommand, cfg.TargetPort,
 		cfg.HealthKind, cfg.HealthPath, cfg.HealthPort,
@@ -165,7 +168,8 @@ func (s *Store) put(
 		cfg.RestartPolicy, cfg.RestartRetries, cfg.Replicas,
 		cfg.OverlapEnabled, durationSeconds(cfg.DrainGrace), cfg.RuntimeKind,
 		cfg.CronSchedule, durationSeconds(cfg.CronTimeout), cfg.CronMaxAttempts,
-		durationSeconds(cfg.CronRetryDelay), now,
+		durationSeconds(cfg.CronRetryDelay),
+		cfg.CPULimitMillicores, cfg.MemoryLimitMiB, now,
 		cfg.ProjectID, cfg.EnvironmentID, cfg.ServiceID, expectedVersion,
 	)
 	if err != nil {
@@ -538,7 +542,8 @@ const configSelect = `SELECT
 	restart_policy, restart_max_retries, replicas,
 	overlap_enabled, drain_grace_seconds,
 	runtime_kind, cron_schedule, cron_timeout_seconds,
-	cron_max_attempts, cron_retry_delay_seconds, created_at, updated_at
+	cron_max_attempts, cron_retry_delay_seconds,
+	cpu_limit_millicores, memory_limit_mib, created_at, updated_at
 FROM service_environment_configs`
 
 type rowScanner interface {
@@ -556,7 +561,8 @@ func scanConfig(row rowScanner) (Config, error) {
 		&healthTimeout, &healthInterval,
 		&out.RestartPolicy, &out.RestartRetries, &out.Replicas,
 		&out.OverlapEnabled, &drainGrace, &out.RuntimeKind, &out.CronSchedule,
-		&cronTimeout, &out.CronMaxAttempts, &cronRetryDelay, &out.CreatedAt, &out.UpdatedAt,
+		&cronTimeout, &out.CronMaxAttempts, &cronRetryDelay,
+		&out.CPULimitMillicores, &out.MemoryLimitMiB, &out.CreatedAt, &out.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Config{}, ErrNotFound

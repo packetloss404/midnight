@@ -115,6 +115,8 @@ type cliServiceConfig struct {
 	Replicas              int       `json:"replicas"`
 	OverlapEnabled        bool      `json:"overlap_enabled"`
 	DrainGraceSeconds     int64     `json:"drain_grace_seconds"`
+	CPULimitMillicores    int       `json:"cpu_limit_millicores"`
+	MemoryLimitMiB        int       `json:"memory_limit_mib"`
 	RuntimeKind           string    `json:"runtime_kind"`
 	CronSchedule          string    `json:"cron_schedule"`
 	CronTimeoutSeconds    int64     `json:"cron_timeout_seconds"`
@@ -143,6 +145,8 @@ type cliPutServiceConfigRequest struct {
 	Replicas              int    `json:"replicas"`
 	OverlapEnabled        bool   `json:"overlap_enabled"`
 	DrainGraceSeconds     int64  `json:"drain_grace_seconds"`
+	CPULimitMillicores    int    `json:"cpu_limit_millicores,omitempty"`
+	MemoryLimitMiB        int    `json:"memory_limit_mib,omitempty"`
 	RuntimeKind           string `json:"runtime_kind"`
 	CronSchedule          string `json:"cron_schedule"`
 	CronTimeoutSeconds    int64  `json:"cron_timeout_seconds"`
@@ -1871,6 +1875,8 @@ func applyDeployRuntimeIntent(
 		Replicas:              current.Replicas,
 		OverlapEnabled:        current.OverlapEnabled,
 		DrainGraceSeconds:     current.DrainGraceSeconds,
+		CPULimitMillicores:    current.CPULimitMillicores,
+		MemoryLimitMiB:        current.MemoryLimitMiB,
 		RuntimeKind:           current.RuntimeKind,
 		CronSchedule:          current.CronSchedule,
 		CronTimeoutSeconds:    current.CronTimeoutSeconds,
@@ -2422,6 +2428,8 @@ func writeServiceConfig(w io.Writer, value cliServiceConfig) {
 		value.HealthTimeoutSeconds, value.HealthIntervalSeconds)
 	fmt.Fprintf(tw, "RESTART\t%s (retries %d)\n", value.RestartPolicy, value.RestartRetries)
 	fmt.Fprintf(tw, "REPLICAS\t%d\n", value.Replicas)
+	fmt.Fprintf(tw, "CPU LIMIT\t%s\n", formatResourceLimit(value.CPULimitMillicores, "millicores"))
+	fmt.Fprintf(tw, "MEMORY LIMIT\t%s\n", formatResourceLimit(value.MemoryLimitMiB, "MiB"))
 	fmt.Fprintf(tw, "OVERLAP\t%t\n", value.OverlapEnabled)
 	fmt.Fprintf(tw, "DRAIN GRACE\t%ds\n", value.DrainGraceSeconds)
 	fmt.Fprintf(tw, "RUNTIME\t%s\n", value.RuntimeKind)
@@ -2434,6 +2442,15 @@ func writeServiceConfig(w io.Writer, value cliServiceConfig) {
 		)
 	}
 	_ = tw.Flush()
+}
+
+// formatResourceLimit spells out that zero means the instance is uncapped,
+// so it cannot be misread as "no CPU" or "no memory".
+func formatResourceLimit(value int, unit string) string {
+	if value == 0 {
+		return "none"
+	}
+	return fmt.Sprintf("%d %s per instance", value, unit)
 }
 
 func writeEnvironmentTable(w io.Writer, values []cliEnvironment) {

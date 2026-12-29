@@ -191,6 +191,8 @@ func TestExecutorAppliesDurableRuntimeConfigAndNonOverlapDrain(t *testing.T) {
 	cfg.Replicas = 3
 	cfg.OverlapEnabled = false
 	cfg.DrainGrace = 47 * time.Second
+	cfg.CPULimitMillicores = 1500
+	cfg.MemoryLimitMiB = 512
 	cfg.HealthKind = serviceconfig.HealthNone // explicit background/no-port mode
 	executor := Executor{
 		Runtime:    rt,
@@ -225,6 +227,12 @@ func TestExecutorAppliesDurableRuntimeConfigAndNonOverlapDrain(t *testing.T) {
 		got.RestartPolicy != serviceconfig.RestartOnFailure ||
 		got.RestartMaxRetries != 5 || got.Replicas != 1 {
 		t.Fatalf("scheduled runtime config = %+v", got)
+	}
+	for i, request := range rt.scheduleRequests {
+		if request.CPULimitMillicores != 1500 || request.MemoryLimitBytes != 512<<20 {
+			t.Fatalf("replica %d limits = %d millicores / %d bytes, want 1500 / %d",
+				i, request.CPULimitMillicores, request.MemoryLimitBytes, 512<<20)
+		}
 	}
 	if got.TargetPortInferred {
 		t.Fatal("an operator-chosen target port must not be marked inferred")

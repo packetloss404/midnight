@@ -5446,7 +5446,7 @@ paths:
           content:
             application/json:
               schema:
-                example: {"build_command": "example-build-command", "builder": "auto", "cron_max_attempts": 1, "cron_retry_delay_seconds": 1, "cron_schedule": "example-cron-schedule", "cron_timeout_seconds": 1, "dockerfile_path": "example-dockerfile-path", "drain_grace_seconds": 1, "environment_id": "env_demo", "explicit": false, "health_interval_seconds": 1, "health_kind": "none", "health_path": "example-health-path", "health_port": 0, "health_timeout_seconds": 1, "overlap_enabled": false, "predeploy_command": "example-predeploy-command", "project_id": "prj_demo", "replicas": 1, "restart_policy": "no", "restart_retries": 0, "root_directory": "example-root-directory", "runtime_kind": "service", "service_id": "svc_demo", "start_command": "example-start-command", "target_port": 1, "version": 0}
+                example: {"build_command": "example-build-command", "builder": "auto", "cpu_limit_millicores": 0, "cron_max_attempts": 1, "cron_retry_delay_seconds": 1, "cron_schedule": "example-cron-schedule", "cron_timeout_seconds": 1, "dockerfile_path": "example-dockerfile-path", "drain_grace_seconds": 1, "environment_id": "env_demo", "explicit": false, "health_interval_seconds": 1, "health_kind": "none", "health_path": "example-health-path", "health_port": 0, "health_timeout_seconds": 1, "memory_limit_mib": 0, "overlap_enabled": false, "predeploy_command": "example-predeploy-command", "project_id": "prj_demo", "replicas": 1, "restart_policy": "no", "restart_retries": 0, "root_directory": "example-root-directory", "runtime_kind": "service", "service_id": "svc_demo", "start_command": "example-start-command", "target_port": 1, "version": 0}
                 $ref: '#/components/schemas/ServiceEnvironmentConfig'
         '400':
           description: Invalid/null/trailing config body or a missing, blank, invalid, repeated, or coalesced idempotency key (`RESOURCE_VALIDATION_FAILED`, `IDEMPOTENCY_KEY_INVALID`, `IDEMPOTENCY_KEY_REQUIRED`).
@@ -9375,6 +9375,8 @@ components:
         replicas: {type: integer, minimum: 0, maximum: 50}
         overlap_enabled: {type: boolean}
         drain_grace_seconds: {type: integer, format: int64, minimum: 0, maximum: 3600}
+        cpu_limit_millicores: {type: integer, minimum: 0, maximum: 1024000, description: CPU cap for each instance in thousandths of a core. Zero means no limit; otherwise at least 10.}
+        memory_limit_mib: {type: integer, minimum: 0, maximum: 1048576, description: Hard memory cap for each instance in MiB. Zero means no limit; otherwise at least 16.}
         runtime_kind: {type: string, enum: [service, background, cron]}
         cron_schedule: {type: string}
         cron_timeout_seconds: {type: integer, format: int64, minimum: 0, maximum: 86400}
@@ -14653,6 +14655,8 @@ components:
         - replicas
         - overlap_enabled
         - drain_grace_seconds
+        - cpu_limit_millicores
+        - memory_limit_mib
         - runtime_kind
         - cron_schedule
         - cron_timeout_seconds
@@ -14736,6 +14740,20 @@ components:
           format: int64
           minimum: 1
           maximum: 3600
+        cpu_limit_millicores:
+          type: integer
+          minimum: 0
+          maximum: 1024000
+          description: >
+            CPU cap for each instance in thousandths of a core, also applied to its pre-deploy and cron runs. Zero means no limit; otherwise at least 10. Takes effect on the next deployment.
+
+        memory_limit_mib:
+          type: integer
+          minimum: 0
+          maximum: 1048576
+          description: >
+            Hard memory cap for each instance in MiB, also applied to its pre-deploy and cron runs. An instance that exceeds it is killed. Zero means no limit; otherwise at least 16. Takes effect on the next deployment.
+
         runtime_kind:
           type: string
           enum: [service, background, cron]
@@ -14842,6 +14860,20 @@ components:
           minimum: 0
           maximum: 3600
           description: Zero asks the server to apply its default.
+        cpu_limit_millicores:
+          type: integer
+          minimum: 0
+          maximum: 1024000
+          description: >
+            CPU cap for each instance in thousandths of a core, also applied to its pre-deploy and cron runs. Zero means no limit; otherwise at least 10. Takes effect on the next deployment.
+
+        memory_limit_mib:
+          type: integer
+          minimum: 0
+          maximum: 1048576
+          description: >
+            Hard memory cap for each instance in MiB, also applied to its pre-deploy and cron runs. An instance that exceeds it is killed. Zero means no limit; otherwise at least 16. Takes effect on the next deployment.
+
         runtime_kind:
           type: string
           enum: [service, background, cron]

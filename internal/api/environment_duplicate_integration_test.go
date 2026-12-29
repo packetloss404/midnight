@@ -53,8 +53,9 @@ func TestEnvironmentDuplicatePersistsReplayAndRollsBack(t *testing.T) {
 	if _, err := pool1.Exec(ctx,
 		`INSERT INTO service_environment_configs (
 			project_id, service_id, environment_id, version, builder,
-			start_command, target_port, health_kind, health_path
-		 ) VALUES ($1,$2,$3,7,'railpack','./serve',9090,'http','/ready')`,
+			start_command, target_port, health_kind, health_path,
+			cpu_limit_millicores, memory_limit_mib
+		 ) VALUES ($1,$2,$3,7,'railpack','./serve',9090,'http','/ready',500,256)`,
 		project.ID, service.ID, source.ID,
 	); err != nil {
 		t.Fatalf("seed service config: %v", err)
@@ -133,12 +134,13 @@ func TestEnvironmentDuplicatePersistsReplayAndRollsBack(t *testing.T) {
 			t.Fatalf("omissions = %#v, want %s count 1", firstResult.OmittedResources, resource)
 		}
 	}
-	var copiedConfigVersion int
+	var copiedConfigVersion, copiedCPU, copiedMemory int
 	if err := pool1.QueryRow(ctx,
-		`SELECT version FROM service_environment_configs WHERE service_id=$1 AND environment_id=$2`,
+		`SELECT version,cpu_limit_millicores,memory_limit_mib FROM service_environment_configs WHERE service_id=$1 AND environment_id=$2`,
 		service.ID, firstResult.ID,
-	).Scan(&copiedConfigVersion); err != nil || copiedConfigVersion != 7 {
-		t.Fatalf("copied config version=%d err=%v", copiedConfigVersion, err)
+	).Scan(&copiedConfigVersion, &copiedCPU, &copiedMemory); err != nil || copiedConfigVersion != 7 ||
+		copiedCPU != 500 || copiedMemory != 256 {
+		t.Fatalf("copied config version=%d limits=%d/%d err=%v", copiedConfigVersion, copiedCPU, copiedMemory, err)
 	}
 	targetVariable, err := envelopes1.Find(ctx, string(project.ID), string(firstResult.ID), string(service.ID), "TOKEN")
 	if err != nil {

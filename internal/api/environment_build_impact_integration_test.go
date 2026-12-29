@@ -86,6 +86,8 @@ func TestEnvironmentApplyAndDeployBuildImpactRoutesRuntimeReplayAndPinnedRebuild
 
 	runtimeOnly := base
 	runtimeOnly.StartCommand = "./api serve"
+	runtimeOnly.CPULimitMillicores = 500
+	runtimeOnly.MemoryLimitMiB = 256
 	runtimeSpec := environmentRuntimeSpecFromConfig(runtimeOnly)
 	runtimeDraftBody := environmentRuntimeDraftBody(t, base.Version, runtimeSpec)
 	runtimeDraft := doRouterRequest(handler, http.MethodPut, v1alphaPrefix+"/environments/env_build_impact/changeset", runtimeDraftBody, map[string]string{"Authorization": auth, "Idempotency-Key": "build-impact-runtime-draft", "If-Match": `"0"`})
@@ -144,6 +146,13 @@ func TestEnvironmentApplyAndDeployBuildImpactRoutesRuntimeReplayAndPinnedRebuild
 	current, err := configs.Get(ctx, "prj_build_impact", "env_build_impact", "svc_build_impact")
 	if err != nil || current.Version != 2 {
 		t.Fatalf("runtime config version=%d err=%v", current.Version, err)
+	}
+	var snapshotCPU, snapshotMemory int
+	if err := pool.QueryRow(ctx, `SELECT (effective_config->>'cpu_limit_millicores')::int,(effective_config->>'memory_limit_mib')::int FROM deployment_config_snapshots WHERE deployment_id=$1`, runtimeItem.DeploymentID).Scan(&snapshotCPU, &snapshotMemory); err != nil {
+		t.Fatalf("read deployment limits: %v", err)
+	}
+	if current.CPULimitMillicores != 500 || current.MemoryLimitMiB != 256 || snapshotCPU != 500 || snapshotMemory != 256 {
+		t.Fatalf("limits applied=%d/%d deployed=%d/%d, want 500/256", current.CPULimitMillicores, current.MemoryLimitMiB, snapshotCPU, snapshotMemory)
 	}
 
 	buildChanged := current

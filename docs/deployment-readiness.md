@@ -35,8 +35,8 @@ run `git show 91131aa:BACKLOG.md` and find `MID-116` and `MID-117`. The
 
 ## Current source baseline
 
-- 72 sequential migration pairs, including durable instance domain settings in
-  migration 0072.
+- 73 sequential migration pairs, including durable instance domain settings in
+  migration 0072 and service CPU and memory limits in migration 0073.
 - First-administrator CLI/console setup, authenticated agent mutations and
   streaming, diagnosis observer wiring, intake image admission, embedded
   console assets, and improved CLI flag help landed in the September 5 build-out.

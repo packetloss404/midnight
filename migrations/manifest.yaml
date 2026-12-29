@@ -1,4 +1,4 @@
-schema_version: 72
+schema_version: 73
 migrations:
   - version: 1
     name: alpha_core
@@ -288,3 +288,7 @@ migrations:
     name: instance_domain_settings
     up: 0072_instance_domain_settings.up.sql
     down: 0072_instance_domain_settings.down.sql
+  - version: 73
+    name: service_resource_limits
+    up: 0073_service_resource_limits.up.sql
+    down: 0073_service_resource_limits.down.sql

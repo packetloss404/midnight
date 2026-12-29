@@ -77,7 +77,9 @@ func TestServiceConfigRESTDefaultsThenCASPersists(t *testing.T) {
 		"restart_policy":"unless-stopped",
 		"replicas":1,
 		"overlap_enabled":true,
-		"drain_grace_seconds":20
+		"drain_grace_seconds":20,
+		"cpu_limit_millicores":500,
+		"memory_limit_mib":256
 	}`
 	putRequest := httptest.NewRequest(http.MethodPut, path, bytes.NewBufferString(body))
 	setTestIfMatchFromExpectedVersion(t, putRequest, body)
@@ -92,6 +94,17 @@ func TestServiceConfigRESTDefaultsThenCASPersists(t *testing.T) {
 		t.Fatalf("saved=%#v expected=%d", configs.saved, configs.expected)
 	}
 
+	var savedView ServiceConfigView
+	if err := json.Unmarshal(put.Body.Bytes(), &savedView); err != nil {
+		t.Fatal(err)
+	}
+	if configs.saved.CPULimitMillicores != 500 || configs.saved.MemoryLimitMiB != 256 ||
+		savedView.CPULimitMillicores != 500 || savedView.MemoryLimitMiB != 256 {
+		t.Fatalf("resource limits saved=%d/%d returned=%d/%d, want 500/256",
+			configs.saved.CPULimitMillicores, configs.saved.MemoryLimitMiB,
+			savedView.CPULimitMillicores, savedView.MemoryLimitMiB)
+	}
+
 	tooMany := strings.Replace(body, `"expected_version":0`, `"expected_version":1`, 1)
 	tooMany = strings.Replace(tooMany, `"replicas":1`, `"replicas":51`, 1)
 	invalid := httptest.NewRecorder()
@@ -101,6 +114,17 @@ func TestServiceConfigRESTDefaultsThenCASPersists(t *testing.T) {
 	router.ServeHTTP(invalid, request)
 	if invalid.Code != http.StatusBadRequest {
 		t.Fatalf("PUT replicas=51 status=%d body=%s, want 400", invalid.Code, invalid.Body.String())
+	}
+
+	tooSmall := strings.Replace(body, `"expected_version":0`, `"expected_version":1`, 1)
+	tooSmall = strings.Replace(tooSmall, `"memory_limit_mib":256`, `"memory_limit_mib":4`, 1)
+	rejected := httptest.NewRecorder()
+	smallRequest := httptest.NewRequest(http.MethodPut, path, bytes.NewBufferString(tooSmall))
+	setTestIfMatchFromExpectedVersion(t, smallRequest, tooSmall)
+	smallRequest.Header.Set("Idempotency-Key", "service-config-memory-too-small")
+	router.ServeHTTP(rejected, smallRequest)
+	if rejected.Code != http.StatusBadRequest || !strings.Contains(rejected.Body.String(), "memory_limit_mib") {
+		t.Fatalf("PUT memory_limit_mib=4 status=%d body=%s, want 400 naming the field", rejected.Code, rejected.Body.String())
 	}
 }
 

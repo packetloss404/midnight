@@ -294,6 +294,14 @@ func TestEnvironmentRuntimeBuildImpactUsesActualBeforeAfterDiffs(t *testing.T) {
 	if environmentRuntimeBuildFieldsChanged(base, runtimeOnly) {
 		t.Fatal("runtime-only start command change was classified as a rebuild")
 	}
+	limitsOnly := base
+	limitsOnly.CPULimitMillicores, limitsOnly.MemoryLimitMiB = 500, 256
+	if environmentRuntimeBuildFieldsChanged(base, limitsOnly) {
+		t.Fatal("a resource limit change was classified as a rebuild")
+	}
+	if spec := environmentRuntimeSpecFromConfig(limitsOnly); environmentRuntimeConfig("prj_one", "svc_one", "env_one", spec) != limitsOnly {
+		t.Fatalf("changeset round trip lost configuration: %+v", spec)
+	}
 	buildCommand := base
 	buildCommand.BuildCommand = "go build ./cmd/server"
 	if !environmentRuntimeBuildFieldsChanged(base, buildCommand) {

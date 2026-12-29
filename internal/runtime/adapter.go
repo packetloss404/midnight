@@ -99,6 +99,11 @@ type ScheduleRequest struct {
 	// scheduler normalizes zero to one; runtime adapters fail closed when a
 	// single-writer mount is combined with a value greater than one.
 	Replicas int
+	// CPULimitMillicores and MemoryLimitBytes cap one instance. Zero means no
+	// limit. A memory limit is hard: adapters MUST NOT let the workload
+	// exceed it by swapping.
+	CPULimitMillicores int
+	MemoryLimitBytes   int64
 	// Mounts is the optional volume-mount slice the adapter folds into the
 	// runtime container/pod definition. Each entry is materialized BEFORE
 	// the adapter call (the volume Manager has already ensured the host-

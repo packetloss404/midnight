@@ -90,6 +90,13 @@ returning stored bytes. Saving config changes only desired input for a later
 immutable deployment snapshot; it does not deploy, restart, or mutate a running
 container. Project automation credentials are not admitted.
 
+`cpu_limit_millicores` and `memory_limit_mib` cap each instance of the service,
+including its pre-deploy and cron runs. Zero means no limit. Otherwise CPU
+accepts 10 to 1024000 millicores and memory accepts 16 to 1048576 MiB. The
+memory cap is hard: swap cannot extend it, and an instance that passes it is
+killed. `PUT` replaces the whole document, so omitting either field removes
+that limit.
+
 `midnight service config get|put` uses the same route and the active durable
 human session by default. `put` accepts an explicit stable retry key and, when
 omitted, derives a deterministic key from the exact service, environment, and

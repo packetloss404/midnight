@@ -94,6 +94,16 @@ commit-bound evidence.
   stop/retry so startup repair cannot republish a stopped workload. These
   lifecycle assertions still require their current candidate's executed
   regression and CI results.
+- **Per-service CPU and memory limits.** Unit and PostgreSQL tests cover
+  bounds, compare-and-swap writes, deployment snapshots, environment and
+  preview copies, cron runs, and snapshots created before the fields existed.
+  `TestResourceLimitsAgainstDocker` reads both caps from inside the container's
+  cgroup, starts a container whose CPU limit exceeds the host, and requires an
+  out-of-memory kill past the memory cap. The PostgreSQL browser lane saves
+  limits through the console; its worker-backed rollout requires the running
+  container to hold them. That rollout needs a Linux Docker host, because the
+  worker probes container addresses directly. No installed host has been
+  checked with limits set.
 - **Embedded Claude and OpenAI-compatible agent.** `internal/agent/claude`,
   `openai`, `tools`, and API tests cover provider framing, tool-use loops,
   mutation gates, tenant authority, streams, and accounting with test

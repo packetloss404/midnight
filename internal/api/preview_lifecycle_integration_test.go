@@ -48,8 +48,9 @@ func TestGitHubPreviewLifecycleCreatesIsolatesAttachesAndCleansUp(t *testing.T) 
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO service_environment_configs (
-		project_id,service_id,environment_id,version,builder,target_port,replicas
-	) VALUES ($1,$2,$3,3,'railpack',8080,4)`, project.ID, service.ID, production.ID); err != nil {
+		project_id,service_id,environment_id,version,builder,target_port,replicas,
+		cpu_limit_millicores,memory_limit_mib
+	) VALUES ($1,$2,$3,3,'railpack',8080,4,500,256)`, project.ID, service.ID, production.ID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -116,6 +117,10 @@ func TestGitHubPreviewLifecycleCreatesIsolatesAttachesAndCleansUp(t *testing.T) 
 	var replicas int
 	if err := pool.QueryRow(ctx, `SELECT replicas FROM service_environment_configs WHERE environment_id=$1 AND service_id=$2`, prepared.EnvironmentID, service.ID).Scan(&replicas); err != nil || replicas != 4 {
 		t.Fatalf("trusted preview replicas=%d err=%v", replicas, err)
+	}
+	var previewCPU, previewMemory int
+	if err := pool.QueryRow(ctx, `SELECT cpu_limit_millicores,memory_limit_mib FROM service_environment_configs WHERE environment_id=$1 AND service_id=$2`, prepared.EnvironmentID, service.ID).Scan(&previewCPU, &previewMemory); err != nil || previewCPU != 500 || previewMemory != 256 {
+		t.Fatalf("preview limits=%d/%d err=%v, want the source's 500/256", previewCPU, previewMemory, err)
 	}
 	if !strings.HasPrefix(prepared.URL, "https://") || !strings.HasSuffix(prepared.URL, ".apps.example.test") {
 		t.Fatalf("preview URL=%q", prepared.URL)

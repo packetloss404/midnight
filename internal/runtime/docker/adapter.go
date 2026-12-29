@@ -305,6 +305,7 @@ func (a *Adapter) Schedule(ctx context.Context, req runtime.ScheduleRequest) (ru
 	applyRoutingPortHint(cfg, req)
 	hc := HardenedHostConfig()
 	applyRestartPolicy(hc, req)
+	applyResourceLimits(hc, req)
 	applyScheduleMounts(hc, req)
 	netCfg, err := a.buildNetworkingConfig(ctx, req)
 	if err != nil {
@@ -949,6 +950,9 @@ func validateScheduleRequest(req runtime.ScheduleRequest) error {
 	if req.RestartMaxRetries < 0 || (req.RestartMaxRetries > 0 && req.RestartPolicy != "on-failure") {
 		return newError(failurecodes.ContainerSpecInvalid, "restart retries require on-failure policy", req.DeploymentID)
 	}
+	if req.CPULimitMillicores < 0 || req.MemoryLimitBytes < 0 {
+		return newError(failurecodes.ContainerSpecInvalid, "resource limits must not be negative", req.DeploymentID)
+	}
 	if len(req.Mounts) > 0 && req.Replicas > 1 {
 		return newError(
 			failurecodes.VolumeReplicasUnsupported,
@@ -1210,6 +1214,28 @@ func applyRestartPolicy(hc *container.HostConfig, req runtime.ScheduleRequest) {
 	hc.RestartPolicy = container.RestartPolicy{
 		Name:              container.RestartPolicyMode(req.RestartPolicy),
 		MaximumRetryCount: req.RestartMaxRetries,
+	}
+}
+
+// cpuQuotaPeriod is Docker's default CFS period (100ms) in microseconds.
+const cpuQuotaPeriod int64 = 100_000
+
+// applyResourceLimits caps the container's CPU time and memory. It sets a CFS
+// quota rather than NanoCPUs because Docker rejects a NanoCPUs value above the
+// host's core count: a limit larger than the machine should have no effect,
+// not fail the deploy. MemorySwap equals Memory so the workload cannot pass
+// its limit by swapping.
+func applyResourceLimits(hc *container.HostConfig, req runtime.ScheduleRequest) {
+	if hc == nil {
+		return
+	}
+	if req.CPULimitMillicores > 0 {
+		hc.CPUPeriod = cpuQuotaPeriod
+		hc.CPUQuota = int64(req.CPULimitMillicores) * cpuQuotaPeriod / 1000
+	}
+	if req.MemoryLimitBytes > 0 {
+		hc.Memory = req.MemoryLimitBytes
+		hc.MemorySwap = req.MemoryLimitBytes
 	}
 }
 

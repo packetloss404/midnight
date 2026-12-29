@@ -104,6 +104,8 @@ test("enrolls a real administrator, applies encrypted variables and runtime chan
   await addVariable.getByRole("button", { name: "Save variable", exact: true }).click();
   await page.getByRole("tab", { name: "Runtime", exact: true }).click();
   await page.getByLabel("Target port", { exact: true }).fill("8088");
+  await page.getByLabel(/^CPU limit \(cores\)/).fill("0.5");
+  await page.getByLabel(/^Memory limit \(MiB\)/).fill("256");
   await page.getByRole("button", { name: "Save desired config", exact: true }).click();
   const changes = page.getByRole("region", { name: "Changes", exact: true });
   const draftResponse = page.waitForResponse((response) => new URL(response.url()).pathname === changesetPath && response.request().method() === "PUT");
@@ -129,6 +131,8 @@ test("enrolls a real administrator, applies encrypted variables and runtime chan
   const config = await configResponse.json();
   expect(config.version).toBe(1);
   expect(config.target_port).toBe(8088);
+  expect(config.cpu_limit_millicores).toBe(500);
+  expect(config.memory_limit_mib).toBe(256);
   const metadataResponse = await request.get(`${servicePath}/variables`, { headers });
   expect(metadataResponse.status()).toBe(200);
   const metadataText = await metadataResponse.text();

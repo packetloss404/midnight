@@ -326,6 +326,31 @@ func TestServiceConfigGetUsesEnvironmentScopedREST(t *testing.T) {
 	}
 }
 
+func TestServiceConfigGetPrintsResourceLimits(t *testing.T) {
+	for _, test := range []struct {
+		name, fields string
+		want         []string
+	}{
+		{name: "limited", fields: `,"cpu_limit_millicores":500,"memory_limit_mib":256`, want: []string{"500 millicores per instance", "256 MiB per instance"}},
+		{name: "older server without the fields", want: []string{"CPU LIMIT     none", "MEMORY LIMIT  none"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var stdout bytes.Buffer
+			var value cliServiceConfig
+			if err := json.Unmarshal([]byte(`{"service_id":"svc_web"`+test.fields+`}`), &value); err != nil {
+				t.Fatal(err)
+			}
+			writeServiceConfig(&stdout, value)
+			compact := strings.Join(strings.Fields(stdout.String()), " ")
+			for _, want := range test.want {
+				if !strings.Contains(compact, strings.Join(strings.Fields(want), " ")) {
+					t.Fatalf("stdout = %q, want %q", stdout.String(), want)
+				}
+			}
+		})
+	}
+}
+
 func TestServiceConfigPutSendsCASBodyAndIdempotency(t *testing.T) {
 	var got cliPutServiceConfigRequest
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -378,6 +403,8 @@ func TestServiceConfigPutSendsCASBodyAndIdempotency(t *testing.T) {
 			"replicas":1,
 			"overlap_enabled":true,
 			"drain_grace_seconds":20,
+			"cpu_limit_millicores":1500,
+			"memory_limit_mib":512,
 			"runtime_kind":"cron",
 			"cron_schedule":"*/5 * * * *",
 			"cron_timeout_seconds":600,
@@ -403,7 +430,8 @@ func TestServiceConfigPutSendsCASBodyAndIdempotency(t *testing.T) {
 		got.HealthPort != 3000 || got.RestartRetries != 3 ||
 		got.RuntimeKind != "cron" || got.CronSchedule != "*/5 * * * *" ||
 		got.CronTimeoutSeconds != 600 || got.CronMaxAttempts != 2 ||
-		got.CronRetryDelaySeconds != 45 {
+		got.CronRetryDelaySeconds != 45 ||
+		got.CPULimitMillicores != 1500 || got.MemoryLimitMiB != 512 {
 		t.Fatalf("request body = %#v", got)
 	}
 	if !strings.Contains(stdout.String(), "version 5") {
@@ -2563,7 +2591,7 @@ func TestDeployImageSavesPortAndReadinessIntentBeforeDeploying(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1alpha/services/svc_1/environments/env_prod/config":
 			order = append(order, "get-config")
-			_, _ = w.Write([]byte(`{"project_id":"prj_1","service_id":"svc_1","environment_id":"env_prod","version":4,"explicit":true,"target_port":8080,"health_kind":"tcp","health_path":"/","builder":"auto","dockerfile_path":"Dockerfile","restart_policy":"unless-stopped","replicas":1,"runtime_kind":"service"}`))
+			_, _ = w.Write([]byte(`{"project_id":"prj_1","service_id":"svc_1","environment_id":"env_prod","version":4,"explicit":true,"target_port":8080,"health_kind":"tcp","health_path":"/","builder":"auto","dockerfile_path":"Dockerfile","restart_policy":"unless-stopped","replicas":1,"cpu_limit_millicores":500,"memory_limit_mib":256,"runtime_kind":"service"}`))
 		case r.Method == http.MethodPut && r.URL.Path == "/api/v1alpha/services/svc_1/environments/env_prod/config":
 			order = append(order, "put-config")
 			ifMatch = r.Header.Get("If-Match")
@@ -2609,6 +2637,9 @@ func TestDeployImageSavesPortAndReadinessIntentBeforeDeploying(t *testing.T) {
 	// Unrelated stored fields survive the replace.
 	if savedConfig["restart_policy"] != "unless-stopped" || savedConfig["replicas"] != float64(1) {
 		t.Fatalf("saved config dropped unrelated fields: %#v", savedConfig)
+	}
+	if savedConfig["cpu_limit_millicores"] != float64(500) || savedConfig["memory_limit_mib"] != float64(256) {
+		t.Fatalf("saving a port removed the resource limits: %#v", savedConfig)
 	}
 	if !strings.Contains(stdout.String(), "service config saved: port 6379") {
 		t.Fatalf("stdout = %q, want the saved port reported", stdout.String())

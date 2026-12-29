@@ -73,7 +73,7 @@ export function registerRolloutTests(context: RolloutContext) {
     const configPath = `/api/v1alpha/services/${webId}/environments/${environmentId}/config`;
     const config = await browserRequest(page, token, configPath);
     expect(config.status).toBe(200);
-    expect((await browserRequest(page, token, configPath, "PUT", { expected_version: config.body.version, target_port: 80 }, `"${config.body.version}"`)).status).toBe(200);
+    expect((await browserRequest(page, token, configPath, "PUT", { expected_version: config.body.version, target_port: 80, cpu_limit_millicores: 500, memory_limit_mib: 128 }, `"${config.body.version}"`)).status).toBe(200);
     const first = await browserRequest(page, token, `/api/v1alpha/services/${webId}/deployments`, "POST", { environment_id: environmentId, image });
     expect(first.status, first.text).toBe(202);
     const operationState = async (id: string) =>
@@ -167,6 +167,9 @@ export function registerRolloutTests(context: RolloutContext) {
     // The adapter creates the container from the deployment's own pinned
     // reference, so Config.Image is the seeded repository@digest exactly.
     expect(await inspect("{{.Config.Image}}")).toBe(image);
+    // Docker holds the saved limits, and swap cannot extend the memory one.
+    expect(await inspect("{{.HostConfig.CpuQuota}}/{{.HostConfig.CpuPeriod}}")).toBe("50000/100000");
+    expect(await inspect("{{.HostConfig.Memory}}/{{.HostConfig.MemorySwap}}")).toBe("134217728/134217728");
     expect(await containers(idleId)).toHaveLength(0);
   });
 }

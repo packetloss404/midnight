@@ -129,6 +129,8 @@ describe("durable variable changeset lifecycle", () => {
       replicas: 1,
       overlap_enabled: true,
       drain_grace_seconds: 20,
+      cpu_limit_millicores: 0,
+      memory_limit_mib: 0,
       runtime_kind: "service" as const,
       cron_schedule: "",
       cron_timeout_seconds: 600,

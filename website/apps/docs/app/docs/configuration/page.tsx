@@ -40,7 +40,8 @@ jq '{
   health_kind, health_path, health_port,
   health_timeout_seconds, health_interval_seconds,
   restart_policy, restart_retries, replicas,
-  overlap_enabled, drain_grace_seconds, runtime_kind,
+  overlap_enabled, drain_grace_seconds,
+  cpu_limit_millicores, memory_limit_mib, runtime_kind,
   cron_schedule, cron_timeout_seconds,
   cron_max_attempts, cron_retry_delay_seconds
 }' > service-config.json
@@ -53,6 +54,9 @@ midnight service config put \
   svc_example`} />
         <Callout title="An accepted edit does not restart a service" tone="operator">
           <p>After a configuration or variable change, use a new deploy or <code>midnight redeploy</code> to create an auditable release that consumes it.</p>
+        </Callout>
+        <Callout title="CPU and memory limits apply to each instance" tone="operator">
+          <p>Set <code>cpu_limit_millicores</code> (1000 is one core) and <code>memory_limit_mib</code> to stop one service from starving the others on the host. Zero, the default, means no limit. An instance that passes its memory limit is killed, and pre-deploy and cron runs get the same limits. A new limit takes effect on the next deployment.</p>
         </Callout>
         <Callout title="Topology documents are intentionally narrower" tone="alpha">
           <p><code>midnight config validate/diff/apply</code> currently covers project and service topology only. Apply can create missing resources but cannot update existing ones, and full <code>config sync</code> is unavailable.</p>

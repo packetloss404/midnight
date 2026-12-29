@@ -61,6 +61,8 @@ func TestPostgresConfigCASAndImmutableSnapshot(t *testing.T) {
 	cfg.HealthPath = "/ready"
 	cfg.RestartPolicy = RestartOnFailure
 	cfg.RestartRetries = 4
+	cfg.CPULimitMillicores = 750
+	cfg.MemoryLimitMiB = 384
 	created, err := store.Put(ctx, cfg, 0)
 	if err != nil {
 		t.Fatalf("Put create: %v", err)
@@ -97,7 +99,8 @@ func TestPostgresConfigCASAndImmutableSnapshot(t *testing.T) {
 		first.VariableVersions[0].ID != "var_1" ||
 		first.VariableVersions[0].ServiceSlug != "api" ||
 		first.VariableVersions[0].ServiceDisplayName != "API" ||
-		first.VariableSchema != VariableRefsSchema {
+		first.VariableSchema != VariableRefsSchema ||
+		first.Config.CPULimitMillicores != 750 || first.Config.MemoryLimitMiB != 384 {
 		t.Fatalf("first snapshot = %+v", first)
 	}
 	var boundRevision int64
@@ -106,6 +109,8 @@ func TestPostgresConfigCASAndImmutableSnapshot(t *testing.T) {
 	}
 
 	cfg.TargetPort = 9191
+	cfg.CPULimitMillicores = 0
+	cfg.MemoryLimitMiB = 1024
 	if _, err := store.Put(ctx, cfg, 99); err != ErrConflict {
 		t.Fatalf("stale update error = %v, want ErrConflict", err)
 	}
@@ -126,6 +131,9 @@ func TestPostgresConfigCASAndImmutableSnapshot(t *testing.T) {
 	retry, err := restartedStore.ResolveDeployment(ctx, "dep_1", "prj_1", "env_1", "svc_1")
 	if err != nil {
 		t.Fatalf("ResolveDeployment retry: %v", err)
+	}
+	if retry.Config.CPULimitMillicores != 750 || retry.Config.MemoryLimitMiB != 384 {
+		t.Fatalf("retry snapshot picked up later limits: %+v", retry.Config)
 	}
 	if retry.SHA256 != first.SHA256 || retry.ConfigurationRevision != 3 || retry.Config.TargetPort != 9090 ||
 		retry.VariableVersions[0].Version != 7 {
@@ -150,7 +158,8 @@ func TestPostgresConfigCASAndImmutableSnapshot(t *testing.T) {
 		if getErr != nil {
 			return fmt.Errorf("GetInTx committed write: %w", getErr)
 		}
-		if inside.Version != 3 || inside.TargetPort != 9292 {
+		if inside.Version != 3 || inside.TargetPort != 9292 ||
+			inside.CPULimitMillicores != 0 || inside.MemoryLimitMiB != 1024 {
 			return fmt.Errorf("GetInTx committed write = %+v", inside)
 		}
 		return nil

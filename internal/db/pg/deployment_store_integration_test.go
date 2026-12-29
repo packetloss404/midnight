@@ -16,6 +16,7 @@ import (
 	"github.com/midnight/midnight/internal/deploy"
 	"github.com/midnight/midnight/internal/runtime"
 	"github.com/midnight/midnight/internal/serviceconfig"
+	"github.com/midnight/midnight/internal/varrefs"
 )
 
 // validDigest is a well-formed sha256 image digest for the deployments
@@ -240,6 +241,8 @@ func TestDeploymentStoreCronActivationIsAtomicAndRetrySafe(t *testing.T) {
 	cfg.RuntimeKind = serviceconfig.RuntimeKindCron
 	cfg.CronSchedule = "*/5 * * * *"
 	cfg.StartCommand = "bin/job"
+	cfg.CPULimitMillicores = 250
+	cfg.MemoryLimitMiB = 128
 	cfg.RestartPolicy = serviceconfig.RestartNo
 	cfg.HealthKind = serviceconfig.HealthNone
 	cfg.Replicas = 1
@@ -381,6 +384,22 @@ func TestDeploymentStoreCronActivationIsAtomicAndRetrySafe(t *testing.T) {
 	if occurrenceCount != 0 {
 		t.Fatalf("expired outage replayed %d occurrences, want skip/no catch-up", occurrenceCount)
 	}
+
+	// The next due window runs with the limits captured in the snapshot.
+	runner := &cronRunnerCapture{}
+	dueExecutor := &deploy.CronExecutor{
+		Store: cronStore, Runner: runner, Variables: cronVersionedVariablesNoop{},
+		Now: func() time.Time { return recoveryNow.Add(6 * time.Minute) },
+	}
+	if err := dueExecutor.RunDue(ctx); err != nil {
+		t.Fatalf("RunDue for a due window: %v", err)
+	}
+	if len(runner.requests) != 1 {
+		t.Fatalf("cron runs = %d, want 1", len(runner.requests))
+	}
+	if got := runner.requests[0].ScheduleRequest; got.CPULimitMillicores != 250 || got.MemoryLimitBytes != 128<<20 {
+		t.Fatalf("cron limits = %d millicores / %d bytes, want 250 / %d", got.CPULimitMillicores, got.MemoryLimitBytes, 128<<20)
+	}
 }
 
 func TestDeploymentInstanceReconcileFailsClosedAndRecoversReadiness(t *testing.T) {
@@ -464,6 +483,19 @@ type cronRunnerUnexpected struct{}
 
 func (cronRunnerUnexpected) RunOneOff(context.Context, runtime.OneOffRequest) (runtime.OneOffResult, error) {
 	return runtime.OneOffResult{}, errors.New("expired cron outage unexpectedly executed an occurrence")
+}
+
+type cronRunnerCapture struct{ requests []runtime.OneOffRequest }
+
+func (r *cronRunnerCapture) RunOneOff(_ context.Context, request runtime.OneOffRequest) (runtime.OneOffResult, error) {
+	r.requests = append(r.requests, request)
+	return runtime.OneOffResult{ContainerName: "or-cron-test", ContainerID: "cron-test"}, nil
+}
+
+type cronVersionedVariablesNoop struct{ cronVariablesNoop }
+
+func (cronVersionedVariablesNoop) ResolveAtVersions(context.Context, string, string, string, []varrefs.VariableVersionRef) (map[string]string, error) {
+	return map[string]string{}, nil
 }
 
 type cronVariablesNoop struct{}

@@ -6574,28 +6574,34 @@ type EnvironmentResourceSummarySchemaVersion string
 
 // EnvironmentRuntimeSpec defines model for EnvironmentRuntimeSpec.
 type EnvironmentRuntimeSpec struct {
-	BuildCommand          *string                              `json:"build_command,omitempty"`
-	Builder               *EnvironmentRuntimeSpecBuilder       `json:"builder,omitempty"`
-	CronMaxAttempts       *int                                 `json:"cron_max_attempts,omitempty"`
-	CronRetryDelaySeconds *int64                               `json:"cron_retry_delay_seconds,omitempty"`
-	CronSchedule          *string                              `json:"cron_schedule,omitempty"`
-	CronTimeoutSeconds    *int64                               `json:"cron_timeout_seconds,omitempty"`
-	DockerfilePath        *string                              `json:"dockerfile_path,omitempty"`
-	DrainGraceSeconds     *int64                               `json:"drain_grace_seconds,omitempty"`
-	HealthIntervalSeconds *int64                               `json:"health_interval_seconds,omitempty"`
-	HealthKind            *EnvironmentRuntimeSpecHealthKind    `json:"health_kind,omitempty"`
-	HealthPath            *string                              `json:"health_path,omitempty"`
-	HealthPort            *int                                 `json:"health_port,omitempty"`
-	HealthTimeoutSeconds  *int64                               `json:"health_timeout_seconds,omitempty"`
-	OverlapEnabled        *bool                                `json:"overlap_enabled,omitempty"`
-	PredeployCommand      *string                              `json:"predeploy_command,omitempty"`
-	Replicas              *int                                 `json:"replicas,omitempty"`
-	RestartPolicy         *EnvironmentRuntimeSpecRestartPolicy `json:"restart_policy,omitempty"`
-	RestartRetries        *int                                 `json:"restart_retries,omitempty"`
-	RootDirectory         *string                              `json:"root_directory,omitempty"`
-	RuntimeKind           *EnvironmentRuntimeSpecRuntimeKind   `json:"runtime_kind,omitempty"`
-	StartCommand          *string                              `json:"start_command,omitempty"`
-	TargetPort            *int                                 `json:"target_port,omitempty"`
+	BuildCommand *string                        `json:"build_command,omitempty"`
+	Builder      *EnvironmentRuntimeSpecBuilder `json:"builder,omitempty"`
+
+	// CpuLimitMillicores CPU cap for each instance in thousandths of a core. Zero means no limit; otherwise at least 10.
+	CpuLimitMillicores    *int                              `json:"cpu_limit_millicores,omitempty"`
+	CronMaxAttempts       *int                              `json:"cron_max_attempts,omitempty"`
+	CronRetryDelaySeconds *int64                            `json:"cron_retry_delay_seconds,omitempty"`
+	CronSchedule          *string                           `json:"cron_schedule,omitempty"`
+	CronTimeoutSeconds    *int64                            `json:"cron_timeout_seconds,omitempty"`
+	DockerfilePath        *string                           `json:"dockerfile_path,omitempty"`
+	DrainGraceSeconds     *int64                            `json:"drain_grace_seconds,omitempty"`
+	HealthIntervalSeconds *int64                            `json:"health_interval_seconds,omitempty"`
+	HealthKind            *EnvironmentRuntimeSpecHealthKind `json:"health_kind,omitempty"`
+	HealthPath            *string                           `json:"health_path,omitempty"`
+	HealthPort            *int                              `json:"health_port,omitempty"`
+	HealthTimeoutSeconds  *int64                            `json:"health_timeout_seconds,omitempty"`
+
+	// MemoryLimitMib Hard memory cap for each instance in MiB. Zero means no limit; otherwise at least 16.
+	MemoryLimitMib   *int                                 `json:"memory_limit_mib,omitempty"`
+	OverlapEnabled   *bool                                `json:"overlap_enabled,omitempty"`
+	PredeployCommand *string                              `json:"predeploy_command,omitempty"`
+	Replicas         *int                                 `json:"replicas,omitempty"`
+	RestartPolicy    *EnvironmentRuntimeSpecRestartPolicy `json:"restart_policy,omitempty"`
+	RestartRetries   *int                                 `json:"restart_retries,omitempty"`
+	RootDirectory    *string                              `json:"root_directory,omitempty"`
+	RuntimeKind      *EnvironmentRuntimeSpecRuntimeKind   `json:"runtime_kind,omitempty"`
+	StartCommand     *string                              `json:"start_command,omitempty"`
+	TargetPort       *int                                 `json:"target_port,omitempty"`
 }
 
 // EnvironmentRuntimeSpecBuilder defines model for EnvironmentRuntimeSpec.Builder.
@@ -7760,6 +7766,9 @@ type PutServiceEnvironmentConfigRequest struct {
 	BuildCommand *string                                    `json:"build_command,omitempty"`
 	Builder      *PutServiceEnvironmentConfigRequestBuilder `json:"builder,omitempty"`
 
+	// CpuLimitMillicores CPU cap for each instance in thousandths of a core, also applied to its pre-deploy and cron runs. Zero means no limit; otherwise at least 10. Takes effect on the next deployment.
+	CpuLimitMillicores *int `json:"cpu_limit_millicores,omitempty"`
+
 	// CronMaxAttempts Zero asks the server to apply its default.
 	CronMaxAttempts *int `json:"cron_max_attempts,omitempty"`
 
@@ -7786,9 +7795,12 @@ type PutServiceEnvironmentConfigRequest struct {
 	HealthPort            *int                                          `json:"health_port,omitempty"`
 
 	// HealthTimeoutSeconds Zero asks the server to apply its default.
-	HealthTimeoutSeconds *int64  `json:"health_timeout_seconds,omitempty"`
-	OverlapEnabled       *bool   `json:"overlap_enabled,omitempty"`
-	PredeployCommand     *string `json:"predeploy_command,omitempty"`
+	HealthTimeoutSeconds *int64 `json:"health_timeout_seconds,omitempty"`
+
+	// MemoryLimitMib Hard memory cap for each instance in MiB, also applied to its pre-deploy and cron runs. An instance that exceeds it is killed. Zero means no limit; otherwise at least 16. Takes effect on the next deployment.
+	MemoryLimitMib   *int    `json:"memory_limit_mib,omitempty"`
+	OverlapEnabled   *bool   `json:"overlap_enabled,omitempty"`
+	PredeployCommand *string `json:"predeploy_command,omitempty"`
 
 	// Replicas Zero asks the server to apply its default.
 	Replicas       *int                                             `json:"replicas,omitempty"`
@@ -7999,11 +8011,14 @@ type ServiceDeletionReceipt struct {
 
 // ServiceEnvironmentConfig defines model for ServiceEnvironmentConfig.
 type ServiceEnvironmentConfig struct {
-	BuildCommand          string                          `json:"build_command"`
-	Builder               ServiceEnvironmentConfigBuilder `json:"builder"`
-	CreatedAt             *time.Time                      `json:"created_at,omitempty"`
-	CronMaxAttempts       int                             `json:"cron_max_attempts"`
-	CronRetryDelaySeconds int64                           `json:"cron_retry_delay_seconds"`
+	BuildCommand string                          `json:"build_command"`
+	Builder      ServiceEnvironmentConfigBuilder `json:"builder"`
+
+	// CpuLimitMillicores CPU cap for each instance in thousandths of a core, also applied to its pre-deploy and cron runs. Zero means no limit; otherwise at least 10. Takes effect on the next deployment.
+	CpuLimitMillicores    int        `json:"cpu_limit_millicores"`
+	CreatedAt             *time.Time `json:"created_at,omitempty"`
+	CronMaxAttempts       int        `json:"cron_max_attempts"`
+	CronRetryDelaySeconds int64      `json:"cron_retry_delay_seconds"`
 
 	// CronSchedule Exact five-field UTC cron expression with a minimum five-minute cadence. Required only when runtime_kind is cron.
 	CronSchedule       string `json:"cron_schedule"`
@@ -8019,7 +8034,10 @@ type ServiceEnvironmentConfig struct {
 	HealthPath            string                             `json:"health_path"`
 	HealthPort            int                                `json:"health_port"`
 	HealthTimeoutSeconds  int64                              `json:"health_timeout_seconds"`
-	OverlapEnabled        bool                               `json:"overlap_enabled"`
+
+	// MemoryLimitMib Hard memory cap for each instance in MiB, also applied to its pre-deploy and cron runs. An instance that exceeds it is killed. Zero means no limit; otherwise at least 16. Takes effect on the next deployment.
+	MemoryLimitMib int  `json:"memory_limit_mib"`
+	OverlapEnabled bool `json:"overlap_enabled"`
 
 	// PredeployCommand Saved desired intent; the deploy executor fails closed if no safe one-off job runtime is configured.
 	PredeployCommand string                                `json:"predeploy_command"`

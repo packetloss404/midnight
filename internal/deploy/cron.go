@@ -445,7 +445,7 @@ func (e *CronExecutor) execute(ctx context.Context, seed CronOccurrence) error {
 	if remaining <= 0 {
 		remaining = time.Nanosecond
 	}
-	result, err := e.Runner.RunOneOff(ctx, runtime.OneOffRequest{WorkloadKind: "cron", ScheduleRequest: runtime.ScheduleRequest{DeploymentID: run.DeploymentID, InstanceID: run.ID, ProjectID: run.ProjectID, ServiceID: run.ServiceID, EnvironmentID: run.EnvironmentID, Image: run.Image, StartCommand: cfg.StartCommand, Env: values, RestartPolicy: "no", RestartMaxRetries: 0}, Command: cfg.StartCommand, SpecSHA256: spec, Timeout: remaining, Deadline: deadline})
+	result, err := e.Runner.RunOneOff(ctx, runtime.OneOffRequest{WorkloadKind: "cron", ScheduleRequest: runtime.ScheduleRequest{DeploymentID: run.DeploymentID, InstanceID: run.ID, ProjectID: run.ProjectID, ServiceID: run.ServiceID, EnvironmentID: run.EnvironmentID, Image: run.Image, StartCommand: cfg.StartCommand, Env: values, RestartPolicy: "no", RestartMaxRetries: 0, CPULimitMillicores: cfg.CPULimitMillicores, MemoryLimitBytes: serviceconfig.MemoryLimitBytes(cfg)}, Command: cfg.StartCommand, SpecSHA256: spec, Timeout: remaining, Deadline: deadline})
 	if err != nil {
 		return err
 	}
