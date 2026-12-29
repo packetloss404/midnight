@@ -233,6 +233,26 @@ func TestPostgresVolumeBackupRestoreRestartAndStagedSwap(t *testing.T) {
 		t.Fatalf("source status = %q", retained.Status)
 	}
 
+	// The retained source keeps its policy. Once that policy is due again it
+	// must not stop backups of the volume that replaced it.
+	replacementPolicy, err := runStore.CreatePolicy(ctx, backup.CreateVolumeBackupPolicy{
+		VolumeID: replacementID, ScheduleKind: "daily", RetentionSeconds: 7 * 24 * 60 * 60,
+	})
+	if err != nil {
+		t.Fatalf("CreatePolicy for replacement: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE volume_backup_policies SET next_run_at=$1`, dueAt); err != nil {
+		t.Fatal(err)
+	}
+	runStore.IDFactory = func(prefix string) string { return prefix + "_after_restore" }
+	scheduled, err = runStore.EnqueueDuePolicies(ctx, time.Now().UTC(), 10)
+	if err != nil {
+		t.Fatalf("EnqueueDuePolicies after restore: %v", err)
+	}
+	if len(scheduled) != 1 || scheduled[0].Run.PolicyID != replacementPolicy.ID {
+		t.Fatalf("scheduled work after restore = %#v", scheduled)
+	}
+
 	pool.Close()
 	restarted, err := dbpg.Open(ctx, dbpg.PoolConfig{DSN: dsn, MaxConns: 4})
 	if err != nil {

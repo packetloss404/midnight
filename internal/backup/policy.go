@@ -115,6 +115,22 @@ func (s *PostgresVolumeRunStore) DeletePolicy(ctx context.Context, volumeID, pol
 // cleanup-queue job in the same transaction. A worker/API crash cannot leave a
 // policy advanced without its work or enqueue the same scheduled occurrence
 // twice.
+//
+// Only volumes in status ready or attached can be backed up, the same rule
+// createBackupWorkTx and CreatePolicy apply. Policies of every other volume are
+// skipped, so one of them never blocks the rest of the installation:
+//
+//   - soft_deleted, deleted: the volume is going or gone. Deleting a volume does
+//     not touch its policies, so these rows are expected to exist.
+//   - restore_retained: the source of an applied restore, kept for rollback.
+//     The live data is in the volume that replaced it, which has its own ID and
+//     needs its own policy.
+//   - restore_staged, provisioning: not in service yet.
+//
+// A skipped policy is left as it is, not disabled or advanced. The volume's
+// status alone decides, so a volume that returns to ready gets one catch-up run
+// and then its normal schedule. The filter belongs in the query: skipped
+// policies stay due and would otherwise fill the batch ahead of live ones.
 func (s *PostgresVolumeRunStore) EnqueueDuePolicies(ctx context.Context, now time.Time, limit int) ([]VolumeBackupWork, error) {
 	if err := s.ready(); err != nil {
 		return nil, err
@@ -129,6 +145,11 @@ func (s *PostgresVolumeRunStore) EnqueueDuePolicies(ctx context.Context, now tim
 SELECT `+volumeBackupPolicyColumns+`
   FROM volume_backup_policies
  WHERE enabled=TRUE AND next_run_at <= $1
+   AND EXISTS (
+       SELECT 1 FROM volumes AS volume
+        WHERE volume.id=volume_backup_policies.volume_id
+          AND volume.status IN ('ready','attached')
+   )
  ORDER BY next_run_at,id
  FOR UPDATE SKIP LOCKED
  LIMIT $2`, now, limit)
@@ -166,7 +187,13 @@ SELECT `+volumeBackupPolicyColumns+`
 				RetentionUntil: now.Add(time.Duration(policy.RetentionSeconds) * time.Second),
 			}
 			var work VolumeBackupWork
-			if err := createBackupWorkTx(ctx, tx, request, runID, jobID, payload, now, &work); err != nil {
+			err = createBackupWorkTx(ctx, tx, request, runID, jobID, payload, now, &work)
+			if errors.Is(err, ErrVolumeRunNotFound) {
+				// The volume stopped being eligible after the query above. The
+				// insert matched no row, so the transaction is still usable.
+				continue
+			}
+			if err != nil {
 				return err
 			}
 			next := policy.NextRunAt
