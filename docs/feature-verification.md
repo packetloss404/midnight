@@ -102,8 +102,9 @@ commit-bound evidence.
   out-of-memory kill past the memory cap. The PostgreSQL browser lane saves
   limits through the console; its worker-backed rollout requires the running
   container to hold them. That rollout needs a Linux Docker host, because the
-  worker probes container addresses directly. No installed host has been
-  checked with limits set.
+  worker probes container addresses directly. On 2026-12-29 an installed host
+  upgraded to schema 73 held a service to both limits (`MID-122`); pre-deploy
+  and cron limits have not been checked on an installed host.
 - **Embedded Claude and OpenAI-compatible agent.** `internal/agent/claude`,
   `openai`, `tools`, and API tests cover provider framing, tool-use loops,
   mutation gates, tenant authority, streams, and accounting with test
