@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -445,6 +446,108 @@ func TestRedeployPendingAttemptReusesUnknownOutcomeAndRotatesAfterSuccess(t *tes
 	if len(actionKeys) != 3 || actionKeys[2] == "" || actionKeys[2] == actionKeys[1] {
 		t.Fatalf("action keys=%#v, want a new key after the prior attempt completed", actionKeys)
 	}
+}
+
+// The server answers a key it has seen in the last 24 hours with the first
+// result, so an action that is repeated on purpose needs a new key. A stop
+// after stop and restart used to reuse the first one and do nothing.
+func TestRepeatedRuntimeActionsUseNewKeys(t *testing.T) {
+	type sentAction struct{ action, key string }
+	var sent []sentAction
+	dropNext := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, `[{"id":"dpl_1","deployment_id":"dpl_1","service_id":"svc_1","environment_id":"env_prod","operation_id":"op_1","operation_state":"SUCCEEDED","status":"ACTIVE","active":true}]`)
+			return
+		}
+		sent = append(sent, sentAction{action: path.Base(r.URL.Path), key: r.Header.Get("Idempotency-Key")})
+		if dropNext {
+			dropNext = false
+			connection, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = connection.Close()
+			return
+		}
+		_, _ = io.WriteString(w, `{"operation_id":"op_action"}`)
+	}))
+	t.Cleanup(server.Close)
+
+	workdir := t.TempDir()
+	t.Chdir(workdir)
+	if err := cliconfig.SaveProjectLink(workdir, cliconfig.ProjectLink{
+		APIBase: server.URL, ProjectID: "prj_1", EnvironmentID: "env_prod", ServiceID: "svc_1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(cliconfig.EnvBearerToken, "test-token")
+	t.Setenv(cliconfig.EnvAPIBase, server.URL)
+	t.Setenv("MIDNIGHT_CONFIG_HOME", t.TempDir())
+	t.Setenv(mutationJournalDirEnv, t.TempDir())
+
+	run := func(action string, wantCode int, extra ...string) string {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		code := runRuntimeAction(action, append([]string{"--deployment", "dpl_1"}, extra...), &stdout, &stderr)
+		if code != wantCode {
+			t.Fatalf("%s exit=%d, want %d; stdout=%q stderr=%q", action, code, wantCode, stdout.String(), stderr.String())
+		}
+		last := sent[len(sent)-1]
+		if last.action != action || last.key == "" {
+			t.Fatalf("%s sent %+v", action, last)
+		}
+		return last.key
+	}
+	distinct := func(what string, keys ...string) {
+		t.Helper()
+		seen := map[string]bool{}
+		for _, key := range keys {
+			if seen[key] {
+				t.Fatalf("%s reused a key: %q", what, keys)
+			}
+			seen[key] = true
+		}
+	}
+
+	firstStop := run("stop", 0)
+	run("restart", 0)
+	distinct("stop, restart, stop", firstStop, run("stop", 0))
+	distinct("remove, remove", run("remove", 0), run("remove", 0))
+
+	// A retry after a lost response is the same attempt and keeps its key.
+	dropNext = true
+	lostStop := run("stop", 1)
+	if retry := run("stop", 0); retry != lostStop {
+		t.Fatalf("retry after a lost response sent key %q, want %q", retry, lostStop)
+	}
+
+	// Once another action was accepted, that attempt is no longer a retry.
+	dropNext = true
+	lostStop = run("stop", 1)
+	run("restart", 0)
+	distinct("lost stop, restart, stop", lostStop, run("stop", 0))
+	dropNext = true
+	lostRestart := run("restart", 1)
+	run("stop", 0, "--idempotency-key", "caller-owned-stop")
+	distinct("lost restart, stop, restart", lostRestart, run("restart", 0))
+
+	// A failed or unconfirmed action does not outdate it.
+	dropNext = true
+	lostStop = run("stop", 1)
+	dropNext = true
+	run("restart", 1)
+	if retry := run("stop", 0); retry != lostStop {
+		t.Fatalf("stop after an unconfirmed restart sent key %q, want %q", retry, lostStop)
+	}
+
+	// A caller-owned key needs no journal, for example in a container without
+	// a home directory.
+	for _, name := range []string{mutationJournalDirEnv, "HOME", "XDG_CACHE_HOME", "LocalAppData"} { // not-a-failure-code
+		t.Setenv(name, "")
+	}
+	run("stop", 0, "--idempotency-key", "caller-owned-stop-2")
 }
 
 func TestExplicitDeploymentActionsRejectTargetsOutsideLinkedEnvironment(t *testing.T) {

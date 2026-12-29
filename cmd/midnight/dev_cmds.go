@@ -633,16 +633,9 @@ func runRuntimeAction(action string, args []string, stdout, stderr io.Writer) in
 		return 64
 	}
 	path := deploymentActionPath(link.ServiceID, target, action)
-	var attempt mutationAttempt
-	if action == "restart" {
-		attempt, err = beginPendingMutationAttempt(
-			*explicitKey, credentials.Token, "runtime-restart", http.MethodPost, path, nil,
-		)
-	} else {
-		attempt.Key, err = resolveMutationIdempotencyKey(
-			*explicitKey, credentials.Token, "runtime-"+action, http.MethodPost, path, nil,
-		)
-	}
+	attempt, err := beginPendingMutationAttempt(
+		*explicitKey, credentials.Token, "runtime-"+action, http.MethodPost, path, nil,
+	)
 	if err != nil {
 		fmt.Fprintf(stderr, "midnight %s: prepare retry-safe request: %s\n", action, err)
 		return 64
@@ -656,6 +649,21 @@ func runRuntimeAction(action string, args []string, stdout, stderr io.Writer) in
 		writeMutationFailure(stderr, action, requestErr, attempt.Key)
 		return 1
 	}
+	// The accepted action changed the state that an unconfirmed attempt of
+	// another action was meant for. Replaying a stop from before a restart
+	// would return the old result and leave the deployment running.
+	for _, other := range []string{"restart", "stop", "remove"} {
+		if other == action {
+			continue
+		}
+		if err := discardPendingMutationAttempt(
+			credentials.Token, "runtime-"+other, http.MethodPost,
+			deploymentActionPath(link.ServiceID, target, other), nil,
+		); err != nil {
+			fmt.Fprintf(stderr, "midnight %s: %s\n", action, err)
+			return 1
+		}
+	}
 	return 0
 }
 
@@ -667,7 +675,7 @@ type runtimeActionFlags struct {
 func defineRuntimeActionFlags(fs *flag.FlagSet) runtimeActionFlags {
 	return runtimeActionFlags{
 		deploymentID: cliString(fs, "deployment-id", "", "deployment id (defaults to the latest active deployment)", "deployment"),
-		key:          cliIdempotencyKeyFlag(fs, "stable retry key (restart attempts are journaled; desired-state actions derive exact intent when omitted)"),
+		key:          cliIdempotencyKeyFlag(fs, "stable retry key (a pending attempt is reused when omitted)"),
 	}
 }
 

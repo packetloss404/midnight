@@ -100,22 +100,14 @@ func beginPendingMutationAttempt(
 		key, err := resolveMutationIdempotencyKey(explicit, token, operation, method, path, body)
 		return mutationAttempt{Key: key}, err
 	}
-	fingerprint, err := deterministicMutationIdempotencyKey(token, operation+"-pending", method, path, body)
+	recordPath, err := pendingMutationRecordPath(token, operation, method, path, body)
 	if err != nil {
 		return mutationAttempt{}, err
 	}
-	dir, err := mutationJournalDir()
-	if err != nil {
-		return mutationAttempt{}, err
-	}
+	dir := filepath.Dir(recordPath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return mutationAttempt{}, fmt.Errorf("create mutation journal: %w", err)
 	}
-	digest := sha256.Sum256([]byte(fingerprint))
-	recordPath := filepath.Join(
-		dir,
-		mutationKeyPrefix(operation)+"-"+base64.RawURLEncoding.EncodeToString(digest[:])+".key",
-	)
 	if key, err := readPendingMutationKey(recordPath); err == nil {
 		return mutationAttempt{Key: key, recordPath: recordPath}, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -137,6 +129,38 @@ func beginPendingMutationAttempt(
 		}
 	}
 	return mutationAttempt{Key: key, recordPath: recordPath}, nil
+}
+
+// discardPendingMutationAttempt forgets an unconfirmed attempt that a later
+// mutation made obsolete, so that the next one is not treated as its retry.
+func discardPendingMutationAttempt(token, operation, method, path string, body any) error {
+	if _, err := mutationJournalDir(); err != nil {
+		return nil // Without a journal there is nothing to forget.
+	}
+	recordPath, err := pendingMutationRecordPath(token, operation, method, path, body)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(recordPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("clear outdated mutation attempt: %w", err)
+	}
+	return nil
+}
+
+func pendingMutationRecordPath(token, operation, method, path string, body any) (string, error) {
+	fingerprint, err := deterministicMutationIdempotencyKey(token, operation+"-pending", method, path, body)
+	if err != nil {
+		return "", err
+	}
+	dir, err := mutationJournalDir()
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256([]byte(fingerprint))
+	return filepath.Join(
+		dir,
+		mutationKeyPrefix(operation)+"-"+base64.RawURLEncoding.EncodeToString(digest[:])+".key",
+	), nil
 }
 
 // Finish clears a pending-attempt record only after a definite server outcome.

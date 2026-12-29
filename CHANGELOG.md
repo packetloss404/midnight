@@ -46,6 +46,13 @@ package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
   `404 OPERATION_NOT_FOUND`, so a script waiting for a stop never saw it finish.
   Operations in projects or restricted environments they cannot access stay
   hidden.
+- `midnight stop` works again after a stop and a restart of the same deployment.
+  The CLI sent the same retry key for every stop, so for 24 hours the server
+  repeated its first answer: the command reported success and the service kept
+  running. Stopping a deployment that is already stopped now fails with
+  `409 RESOURCE_CONFLICT` instead of repeating the old success. A retry after a
+  lost connection still counts as the same request. `midnight remove` works the
+  same way.
 - An operator token that reads the logs of a stop, restart or remove operation
   gets the build, runtime and HTTP logs of the deployment it acts on, as
   signed-in users do. `GET /api/v1alpha/operations/{id}/logs` used to return
