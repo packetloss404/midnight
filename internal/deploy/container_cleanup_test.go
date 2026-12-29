@@ -88,6 +88,10 @@ func TestContainerCleanerRemovesOnlyWhatNothingNeeds(t *testing.T) {
 	add("deleted-service", retention, "", deleted, false)
 	add("deleted-recent", retention-time.Second, "", deleted, false)
 	add("predeploy", retention, "predeploy", live, true)
+	add("cron", retention, "cron", live, true)
+	add("cron-recent", retention-time.Second, "cron", live, true)
+	add("cron-logs-unread", 2*retention, "cron", live, false)
+	add("cron-unrecorded", 2*retention, "cron", nil, true)
 	// The host reports it stopped, but by the time it is inspected it runs.
 	add("started-meanwhile", retention, "", live, true)
 	delete(host.stoppedAt, "started-meanwhile")
@@ -101,7 +105,7 @@ func TestContainerCleanerRemovesOnlyWhatNothingNeeds(t *testing.T) {
 		t.Fatal(err)
 	}
 	sort.Strings(host.removed)
-	if want := []string{"deleted-service", "expired", "predeploy"}; !reflect.DeepEqual(host.removed, want) || result.Removed != len(want) {
+	if want := []string{"cron", "deleted-service", "expired", "predeploy"}; !reflect.DeepEqual(host.removed, want) || result.Removed != len(want) {
 		t.Fatalf("removed %v (count %d), want %v", host.removed, result.Removed, want)
 	}
 	// One-off runs have no instance row. Instances record the intent before

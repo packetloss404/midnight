@@ -325,7 +325,7 @@ func parseWorkerConfig(args []string) (workerConfig, error) {
 	fs.DurationVar(&cfg.ReclaimInterval, "reclaim-interval", cfg.ReclaimInterval, "expired lease reclaim interval")
 	fs.DurationVar(&cfg.PollInterval, "poll-interval", cfg.PollInterval, "deploy queue poll interval")
 	fs.DurationVar(&cfg.LeaseTTL, "lease-ttl", cfg.LeaseTTL, "deploy job lease duration")
-	fs.DurationVar(&cfg.ContainerRetention, "container-retention", cfg.ContainerRetention, "how long a stopped container of a finished deployment or deleted service stays on the Docker host")
+	fs.DurationVar(&cfg.ContainerRetention, "container-retention", cfg.ContainerRetention, "how long a stopped container of a finished deployment, finished cron run or deleted service stays on the Docker host")
 	fs.DurationVar(&cfg.UsageReconcile.Interval, "usage-reconcile-interval", cfg.UsageReconcile.Interval, "background usage reconciliation interval")
 	fs.DurationVar(&cfg.UsageReconcile.Lookback, "usage-reconcile-lookback", cfg.UsageReconcile.Lookback, "overlapping evidence recovery window")
 	fs.DurationVar(&cfg.UsageReconcile.Timeout, "usage-reconcile-timeout", cfg.UsageReconcile.Timeout, "whole usage reconciliation pass timeout")
@@ -957,10 +957,10 @@ func reportContainerCleanup(result deploy.ContainerCleanupResult, err error) {
 		fmt.Fprintf(os.Stderr, "container cleanup failed: %v\n", err)
 	}
 	if result.Removed > 0 {
-		fmt.Printf("container cleanup removed %d stopped container(s) of finished deployments\n", result.Removed)
+		fmt.Printf("container cleanup removed %d stopped container(s)\n", result.Removed)
 	}
 	for _, item := range result.StillRunning {
-		fmt.Fprintf(os.Stderr, "container %s of finished deployment %s is still running; stop it on the Docker host\n", item.ContainerID, item.DeploymentID)
+		fmt.Fprintf(os.Stderr, "container %s of deployment %s is no longer needed but still running; stop it on the Docker host\n", item.ContainerID, item.DeploymentID)
 	}
 }
 

@@ -61,6 +61,7 @@ func TestFinishedContainersFollowsDurableState(t *testing.T) {
 		('env_prj_gone','prj_gone','production','Production')`)
 	exec(`INSERT INTO services (id,project_id,slug,display_name) VALUES
 		('svc','prj','api','API'),('svc_cron','prj','cron','Cron'),('svc_gone','prj','old','Old'),
+		('svc_cron_busy','prj','cron-busy','Cron'),('svc_cron_retry','prj','cron-retry','Cron'),
 		('svc_prj_gone','prj_gone','api','API')`)
 
 	// Rows walk the enforced state machine instead of being inserted finished.
@@ -98,8 +99,8 @@ func TestFinishedContainersFollowsDurableState(t *testing.T) {
 		t.Helper()
 		exec(`INSERT INTO cron_occurrence_runs (id,deployment_id,project_id,service_id,environment_id,due_at,snapshot_sha256,
 				image_ref,spec_sha256,state,max_attempts,timeout_seconds,completed_at)
-			SELECT $1,id,project_id,service_id,environment_id,CURRENT_TIMESTAMP,repeat('a',64),'app',repeat('b',64),$3,1,60,
-			       CASE WHEN $3='succeeded' THEN CURRENT_TIMESTAMP END
+			SELECT $1,id,project_id,service_id,environment_id,clock_timestamp(),repeat('a',64),'app',repeat('b',64),$3,1,60,
+			       CASE WHEN $3 IN ('succeeded','failed') THEN CURRENT_TIMESTAMP END
 			  FROM deployments WHERE id=$2`, id, deploymentID, state)
 	}
 
@@ -121,6 +122,11 @@ func TestFinishedContainersFollowsDurableState(t *testing.T) {
 	cron("cron-old-run", "cron-old", "succeeded")
 	deployment("cron-live", "prj", "svc_cron", "env", "active")
 	cron("cron-live-run", "cron-live", "succeeded")
+	cron("cron-live-failed", "cron-live", "failed")
+	deployment("cron-busy", "prj", "svc_cron_busy", "env", "superseded")
+	cron("cron-busy-run", "cron-busy", "running")
+	deployment("cron-retry", "prj", "svc_cron_retry", "env", "active")
+	cron("cron-retry-run", "cron-retry", "retry_wait")
 	deployment("gone", "prj", "svc_gone", "env", "active")
 	cron("gone-done", "gone", "succeeded")
 	cron("gone-busy", "gone", "running")
@@ -145,8 +151,14 @@ func TestFinishedContainersFollowsDurableState(t *testing.T) {
 		{"runtime action finished", "acted", "r0", "", want{finished: true}},
 		{"pre-deploy result not recorded", "migrating", "pre", "predeploy", want{}},
 		{"pre-deploy recorded", "migrated", "pre", "predeploy", want{finished: true}},
-		{"cron run of a live service", "cron-live", "cron-live-run", "cron", want{}},
-		{"cron run of an old deployment of a live service", "cron-old", "cron-old-run", "cron", want{}},
+		{"cron run of a live service", "cron-live", "cron-live-run", "cron", want{finished: true}},
+		{"failed cron run of a live service", "cron-live", "cron-live-failed", "cron", want{finished: true}},
+		{"cron run of an old deployment of a live service", "cron-old", "cron-old-run", "cron", want{finished: true}},
+		{"cron run in progress of an old deployment", "cron-busy", "cron-busy-run", "cron", want{}},
+		{"cron run waiting for a retry", "cron-retry", "cron-retry-run", "cron", want{}},
+		{"cron run without a record", "cron-live", "no-such-run", "cron", want{}},
+		{"cron run recorded for another deployment", "cron-live", "cron-old-run", "cron", want{}},
+		{"application container of an active cron deployment", "cron-live", "r0", "", want{}},
 		{"deleted service", "gone", "r0", "", want{true, true}},
 		{"recorded cron run of a deleted service", "gone", "gone-done", "cron", want{true, true}},
 		{"cron run in progress of a deleted service", "gone", "gone-busy", "cron", want{}},

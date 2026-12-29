@@ -14,9 +14,9 @@ import (
 
 const (
 	// DefaultContainerRetention is how long a stopped container of a finished
-	// deployment stays on the host. Midnight itself needs it only until its
-	// logs are read; the wait is for people who want files that were written
-	// inside the container instead of to a volume.
+	// deployment or cron run stays on the host. Midnight itself needs it only
+	// until its logs are read; the wait is for people who want files that were
+	// written inside the container instead of to a volume.
 	DefaultContainerRetention = 7 * 24 * time.Hour
 
 	containerCleanupInterval = time.Minute
@@ -54,8 +54,9 @@ type ContainerLogEvidence interface {
 	LogsReadSince(containerID string, stoppedAt time.Time) bool
 }
 
-// ContainerCleaner removes the stopped containers that finished deployments
-// and deleted services leave on the Docker host. It never stops a container.
+// ContainerCleaner removes the stopped containers that finished deployments,
+// finished cron runs and deleted services leave on the Docker host. It never
+// stops a container.
 //
 // It deliberately does not go through the `remove` action: that action records
 // runtime_desired_state='removed', which makes a deployment impossible to roll
@@ -67,8 +68,8 @@ type ContainerCleaner struct {
 	Retention time.Duration
 	Now       func() time.Time
 
-	// stillRunning holds when a running container of a finished deployment was
-	// first seen. A zero time means it was already reported.
+	// stillRunning holds when a running container that nothing needs was first
+	// seen. A zero time means it was already reported.
 	stillRunning map[string]time.Time
 }
 
@@ -225,7 +226,8 @@ func (s *PostgresContainerCleanupStore) FinishedContainers(
 	// An active deployment keeps its container even when it is stopped,
 	// because restart starts that same container. A one-off run keeps its
 	// container until the result is recorded; without it a retry would run
-	// the command again. Cron containers of a live service are not covered.
+	// the command again. A cron run ends on its own, so its container does not
+	// wait for the deployment to end, but the finished run must be on record.
 	rows, err := s.Pool.Query(ctx, `
 		SELECT c.container_id, scope.deleted
 		  FROM unnest($1::text[],$2::text[],$3::text[],$4::text[])
@@ -240,8 +242,8 @@ func (s *PostgresContainerCleanupStore) FinishedContainers(
 		           OR p.deleted_at IS NOT NULL AS deleted
 		       ) scope
 		 WHERE (scope.deleted
-		        OR (d.active=FALSE AND d.state IN ('superseded','failed','canceled')
-		            AND c.workload_kind<>$6))
+		        OR c.workload_kind=$6
+		        OR (d.active=FALSE AND d.state IN ('superseded','failed','canceled')))
 		   AND NOT EXISTS (
 		       SELECT 1 FROM deployment_runtime_actions a
 		        WHERE a.deployment_id=d.id AND a.state IN ('queued','running'))
@@ -249,10 +251,10 @@ func (s *PostgresContainerCleanupStore) FinishedContainers(
 		       SELECT 1 FROM deployment_predeploy_runs r
 		        WHERE c.workload_kind=$5 AND r.deployment_id=d.id
 		          AND r.state IN ('pending','running'))
-		   AND NOT EXISTS (
+		   AND (c.workload_kind<>$6 OR EXISTS (
 		       SELECT 1 FROM cron_occurrence_runs r
-		        WHERE c.workload_kind=$6 AND r.id=c.instance_id
-		          AND r.state IN ('pending','running','retry_wait'))`,
+		        WHERE r.id=c.instance_id AND r.deployment_id=d.id
+		          AND r.state IN ('succeeded','failed')))`,
 		containerIDs, deploymentIDs, instanceIDs, kinds,
 		workloadKindPredeploy, workloadKindCron,
 	)
