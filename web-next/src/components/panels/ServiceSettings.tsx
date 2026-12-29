@@ -1017,7 +1017,7 @@ const DELETED_WITH_SERVICE = [
 	"Its build and runtime settings, in every environment",
 	"Its published domain and HTTP route",
 	"Its TCP proxy listeners",
-	"Its volumes (recoverable for 7 days, then erased)",
+	"Its volumes (the stored data stays on the server's disk, but cannot be restored from here)",
 	"Its repository link and auto-deploy",
 	"Any unapplied changes that name it",
 ];

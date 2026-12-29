@@ -90,9 +90,10 @@ func (a *Adapter) VolumeInspect(ctx context.Context, name string) (volume.Volume
 	return v, nil
 }
 
-// VolumeRemove deletes a Docker volume. force=true removes even
-// when the volume is referenced by stopped containers (tested by the
-// soft-delete reaper).
+// VolumeRemove deletes a Docker volume. Docker refuses while any
+// container still references the volume, including a stopped one, and
+// force=true does not override that. Soft-deleting a volume does not
+// call this; its data stays on disk.
 func (a *Adapter) VolumeRemove(ctx context.Context, name string, force bool) error {
 	if err := ctx.Err(); err != nil {
 		return err

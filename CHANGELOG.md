@@ -49,6 +49,10 @@ package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
 - Applying a volume restore keeps the backup schedules of the service. They
   used to stay on the replaced volume, so the restored one was never backed up
   again. Volumes restored before this fix still need their schedule added.
+- The console, API reference and docs no longer say that a deleted volume can
+  be recovered for 7 days and is then erased. Its data stays on the server's
+  disk, and Midnight cannot restore the volume. How deletion works has not
+  changed.
 - Changeset, operation group and GitHub source reads retry transient
   PostgreSQL conflicts while rechecking the human session and permissions.
   Changeset views report configuration read failures.

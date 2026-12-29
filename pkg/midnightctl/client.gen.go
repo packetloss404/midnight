@@ -1371,7 +1371,7 @@ type ClientInterface interface {
 
 	// DeleteService Delete a service that is no longer running.
 	//
-	// Removes the service together with the live intent it owns: its variables, its per-environment configuration, its published domains and HTTP routes, its TCP listeners, its persistent volumes, its repository link, and any unapplied environment changes that name it. Volumes are soft-deleted with the standard grace window so the reclaimer removes the backing directory; encrypted historical variable versions and the service's finished deployment records are kept as history.
+	// Removes the service together with the live intent it owns: its variables, its per-environment configuration, its published domains and HTTP routes, its TCP listeners, its persistent volumes, its repository link, and any unapplied environment changes that name it. Volumes are soft-deleted: they are hidden and cannot be restored through the API, but their data stays on the host's disk. Encrypted historical variable versions and the service's finished deployment records are kept as history.
 	//
 	// This route never stops, drains, or removes a container. A service that still has running or in-flight deployment intent is refused with `SERVICE_DELETE_RUNNING`; stop the deployment through `POST /services/{service_id}/deployments/{deployment_id}/actions/stop` first. A service whose storage is still attached, whose pull-request preview is still open, or whose source upload has not finished is refused with `SERVICE_DELETE_BLOCKED`.
 	//
@@ -1998,7 +1998,7 @@ type ClientInterface interface {
 
 	// DeleteVolume Soft-delete a persistent volume.
 	//
-	// Attached volumes are rejected; successful deletion enters the store's recovery grace state.
+	// Attached volumes are rejected. Deletion hides the volume but leaves its data on the host's disk, and no API restores it.
 	//
 	// Corresponds with DELETE /volumes/{id} (the `DeleteVolume` operationId).
 	DeleteVolume(ctx context.Context, id PathID, params *DeleteVolumeParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -5158,7 +5158,7 @@ func (c *Client) CreateService(ctx context.Context, params *CreateServiceParams,
 
 // DeleteService Delete a service that is no longer running.
 //
-// Removes the service together with the live intent it owns: its variables, its per-environment configuration, its published domains and HTTP routes, its TCP listeners, its persistent volumes, its repository link, and any unapplied environment changes that name it. Volumes are soft-deleted with the standard grace window so the reclaimer removes the backing directory; encrypted historical variable versions and the service's finished deployment records are kept as history.
+// Removes the service together with the live intent it owns: its variables, its per-environment configuration, its published domains and HTTP routes, its TCP listeners, its persistent volumes, its repository link, and any unapplied environment changes that name it. Volumes are soft-deleted: they are hidden and cannot be restored through the API, but their data stays on the host's disk. Encrypted historical variable versions and the service's finished deployment records are kept as history.
 //
 // This route never stops, drains, or removes a container. A service that still has running or in-flight deployment intent is refused with `SERVICE_DELETE_RUNNING`; stop the deployment through `POST /services/{service_id}/deployments/{deployment_id}/actions/stop` first. A service whose storage is still attached, whose pull-request preview is still open, or whose source upload has not finished is refused with `SERVICE_DELETE_BLOCKED`.
 //
@@ -6575,7 +6575,7 @@ func (c *Client) CreateVolume(ctx context.Context, params *CreateVolumeParams, b
 
 // DeleteVolume Soft-delete a persistent volume.
 //
-// Attached volumes are rejected; successful deletion enters the store's recovery grace state.
+// Attached volumes are rejected. Deletion hides the volume but leaves its data on the host's disk, and no API restores it.
 //
 // Corresponds with DELETE /volumes/{id} (the `DeleteVolume` operationId).
 func (c *Client) DeleteVolume(ctx context.Context, id PathID, params *DeleteVolumeParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -18964,7 +18964,7 @@ type ClientWithResponsesInterface interface {
 
 	// DeleteServiceWithResponse Delete a service that is no longer running.
 	//
-	// Removes the service together with the live intent it owns: its variables, its per-environment configuration, its published domains and HTTP routes, its TCP listeners, its persistent volumes, its repository link, and any unapplied environment changes that name it. Volumes are soft-deleted with the standard grace window so the reclaimer removes the backing directory; encrypted historical variable versions and the service's finished deployment records are kept as history.
+	// Removes the service together with the live intent it owns: its variables, its per-environment configuration, its published domains and HTTP routes, its TCP listeners, its persistent volumes, its repository link, and any unapplied environment changes that name it. Volumes are soft-deleted: they are hidden and cannot be restored through the API, but their data stays on the host's disk. Encrypted historical variable versions and the service's finished deployment records are kept as history.
 	//
 	// This route never stops, drains, or removes a container. A service that still has running or in-flight deployment intent is refused with `SERVICE_DELETE_RUNNING`; stop the deployment through `POST /services/{service_id}/deployments/{deployment_id}/actions/stop` first. A service whose storage is still attached, whose pull-request preview is still open, or whose source upload has not finished is refused with `SERVICE_DELETE_BLOCKED`.
 	//
@@ -19655,7 +19655,7 @@ type ClientWithResponsesInterface interface {
 
 	// DeleteVolumeWithResponse Soft-delete a persistent volume.
 	//
-	// Attached volumes are rejected; successful deletion enters the store's recovery grace state.
+	// Attached volumes are rejected. Deletion hides the volume but leaves its data on the host's disk, and no API restores it.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -36909,7 +36909,7 @@ func (c *ClientWithResponses) CreateServiceWithResponse(ctx context.Context, par
 
 // DeleteServiceWithResponse Delete a service that is no longer running.
 //
-// Removes the service together with the live intent it owns: its variables, its per-environment configuration, its published domains and HTTP routes, its TCP listeners, its persistent volumes, its repository link, and any unapplied environment changes that name it. Volumes are soft-deleted with the standard grace window so the reclaimer removes the backing directory; encrypted historical variable versions and the service's finished deployment records are kept as history.
+// Removes the service together with the live intent it owns: its variables, its per-environment configuration, its published domains and HTTP routes, its TCP listeners, its persistent volumes, its repository link, and any unapplied environment changes that name it. Volumes are soft-deleted: they are hidden and cannot be restored through the API, but their data stays on the host's disk. Encrypted historical variable versions and the service's finished deployment records are kept as history.
 //
 // This route never stops, drains, or removes a container. A service that still has running or in-flight deployment intent is refused with `SERVICE_DELETE_RUNNING`; stop the deployment through `POST /services/{service_id}/deployments/{deployment_id}/actions/stop` first. A service whose storage is still attached, whose pull-request preview is still open, or whose source upload has not finished is refused with `SERVICE_DELETE_BLOCKED`.
 //
@@ -38074,7 +38074,7 @@ func (c *ClientWithResponses) CreateVolumeWithResponse(ctx context.Context, para
 
 // DeleteVolumeWithResponse Soft-delete a persistent volume.
 //
-// Attached volumes are rejected; successful deletion enters the store's recovery grace state.
+// Attached volumes are rejected. Deletion hides the volume but leaves its data on the host's disk, and no API restores it.
 //
 // Returns a wrapper object for the known response body format(s).
 //

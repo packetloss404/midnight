@@ -65,10 +65,11 @@ For self-host single-host Midnight (Phase 1 alpha):
    migration that is out of scope for Phase 1.
 
 8. **Delete**: DELETE `/api/v1alpha/volumes/{id}` soft-deletes the
-   volume row (7-day grace) and is rejected with `VOLUME_ATTACHED`
-   when an attachment row in the `pending` or `active` state still
-   references it. The reaper (Sprint 4 / S4-08) is responsible for the
-   eventual hard-delete and Docker volume removal.
+   volume row and is rejected with `VOLUME_ATTACHED` when an attachment
+   row in the `pending` or `active` state still references it. The row
+   records a `hard_delete_at` 7 days ahead, but the reaper planned to act
+   on it (Sprint 4 / S4-08) has not been built: the Docker volume and its
+   data stay on disk, and no API restores a deleted volume.
 
 9. **Size enforcement is advisory**: the default Docker `local` driver
    does NOT enforce a per-volume size limit. Midnight records the
@@ -130,8 +131,9 @@ panel-locked REST contract.
   additive next to the existing `Labels` and the (separate) network
   policy fields, so the private-networking track can extend
   `NetworkingConfig` without touching this code.
-- Future work: ship the soft-delete reaper that drives `Docker volume
-  remove` once the 7-day grace expires, and decide on a snapshot
+- Future work: decide whether to build a soft-delete reaper that drives
+  `Docker volume remove` once `hard_delete_at` passes (until then deleted
+  volumes stay on disk), and decide on a snapshot
   format (zstd-compressed tar to S3? off-host volume export?).
 
 ## Evidence and limits

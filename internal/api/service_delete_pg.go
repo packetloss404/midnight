@@ -313,8 +313,8 @@ func removeServiceDependentsInTx(
 	counts.Variables = variables
 
 	// Storage follows the volume store's own soft-delete: the row is marked
-	// and given the panel-locked grace window, so the existing reaper removes
-	// the backing directory instead of leaving it on disk with no owner.
+	// and hard_delete_at is recorded, but nothing acts on that time. The Docker
+	// volume and its data stay on disk until an operator removes them.
 	volumes, err := execServiceDeleteStep(ctx, tx, "volumes", `
 		UPDATE volumes
 		SET status='soft_deleted',

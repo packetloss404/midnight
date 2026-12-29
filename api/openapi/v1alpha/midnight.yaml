@@ -4820,7 +4820,7 @@ paths:
     delete:
       summary: Soft-delete a persistent volume.
       tags: ["Product","Volumes"]
-      description: Attached volumes are rejected; successful deletion enters the store's recovery grace state.
+      description: Attached volumes are rejected. Deletion hides the volume but leaves its data on the host's disk, and no API restores it.
       operationId: deleteVolume
       x-stability: alpha
       x-stability-reason: Volume deletion has no atomic version compare-and-swap implementation.
@@ -5775,9 +5775,10 @@ paths:
         variables, its per-environment configuration, its published domains and
         HTTP routes, its TCP listeners, its persistent volumes, its repository
         link, and any unapplied environment changes that name it. Volumes are
-        soft-deleted with the standard grace window so the reclaimer removes
-        the backing directory; encrypted historical variable versions and the
-        service's finished deployment records are kept as history.
+        soft-deleted: they are hidden and cannot be restored through the API,
+        but their data stays on the host's disk. Encrypted historical variable
+        versions and the service's finished deployment records are kept as
+        history.
 
 
         This route never stops, drains, or removes a container. A service that
@@ -15802,7 +15803,7 @@ components:
               type: integer
             volumes:
               type: integer
-              description: Volumes soft-deleted with the standard reclaim grace window.
+              description: Volumes soft-deleted. Their data stays on the host's disk.
             published_domains:
               type: integer
             routes:

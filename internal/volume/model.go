@@ -1,6 +1,6 @@
 // Package volume implements the Phase 1 §1.9 volume model: tenant-
 // scoped persistent volumes with single-writer enforcement, prjquota
-// reservation, and 7-day soft-delete grace.
+// reservation, and soft-delete.
 //
 // The package is the storage-graph counterpart to internal/runtime/
 // docker's VolumeCreate / VolumeAttach / VolumeDetach methods (the
@@ -38,13 +38,13 @@ const (
 	// Its bytes remain available for rollback, but new deployments do not
 	// attach it implicitly.
 	StatusRestoreRetained Status = "restore_retained"
-	// StatusSoftDeleted is the 7-day grace state: the row remains
-	// in Postgres and the on-host directory is preserved, but new
-	// attachments are refused.
+	// StatusSoftDeleted marks a deleted volume: the row remains in
+	// Postgres and the data stays on the host, but new attachments are
+	// refused. Nothing moves a volume out of this state today.
 	StatusSoftDeleted Status = "soft_deleted"
-	// StatusDeleted is the terminal state recorded after the soft-
-	// delete grace expires. Does NOT remove the row; only flips it
-	// to a terminal classification so the cleanup audit row exists.
+	// StatusDeleted is reserved for a volume whose data has been
+	// removed from the host. Nothing sets it today, because no reaper
+	// has been built.
 	StatusDeleted Status = "deleted"
 )
 
@@ -139,9 +139,9 @@ func validMountPath(mountPath string) bool {
 	return true
 }
 
-// SoftDeleteGrace is the panel-locked 7-day grace before a soft-
-// deleted volume is reaped (§1.9). The grace is configurable down to
-// 24h, never below.
+// SoftDeleteGrace is the panel-locked 7-day grace (§1.9) used to
+// compute hard_delete_at. The time is only recorded: no reaper acts on
+// it, so a soft-deleted volume stays on disk after it passes.
 const SoftDeleteGrace = 7 * 24 * time.Hour
 
 // MarkSoftDeleted flips a Volume into the soft-delete state with the
@@ -154,6 +154,7 @@ func (v *Volume) MarkSoftDeleted(now time.Time) {
 }
 
 // CanReap reports whether the volume is past its soft-delete grace.
+// Nothing calls it in production yet; see SoftDeleteGrace.
 func (v Volume) CanReap(now time.Time) bool {
 	if v.Status != StatusSoftDeleted {
 		return false

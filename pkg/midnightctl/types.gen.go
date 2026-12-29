@@ -7999,7 +7999,7 @@ type ServiceDeletionReceipt struct {
 		TcpProxies       int `json:"tcp_proxies"`
 		Variables        int `json:"variables"`
 
-		// Volumes Volumes soft-deleted with the standard reclaim grace window.
+		// Volumes Volumes soft-deleted. Their data stays on the host's disk.
 		Volumes int `json:"volumes"`
 	} `json:"removed"`
 

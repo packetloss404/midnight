@@ -59,7 +59,7 @@ All of it inside the one transaction, after every refusal check has passed:
 | Removed | How |
 | --- | --- |
 | Variables | Tombstoned the same way `DELETE .../variables/{id}` does: envelope material erased immediately, metadata row retained. Immutable historical versions a past deployment pinned are left alone. |
-| Volumes | Soft-deleted with the panel-locked grace window, so the existing reaper removes the backing directory instead of leaving it on disk with no owner. Attachments are cleared. |
+| Volumes | Soft-deleted: the rows are marked and hidden, and attachments are cleared. The Docker volumes and their data stay on disk. `hard_delete_at` is recorded 7 days ahead, but nothing acts on it, and no API, CLI or console action restores a deleted volume. An operator who wants the space back removes the Docker volume on the host. |
 | Published domains and HTTP routes | `http_routes` (cascading its backends, route intents, and domain bindings), then `domains` (cascading DNS challenges and certificate orders). `retired_product_domain_ids` has no foreign key and is cleared explicitly. |
 | TCP proxy listeners | `tcp_proxy_endpoints`. |
 | Configuration | `service_environment_configs`, `service_configuration_revisions`, `service_environment_state`. |

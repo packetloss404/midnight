@@ -564,7 +564,7 @@ describe("ServiceSettings danger zone", () => {
 		).toBeInTheDocument();
 		expect(
 			screen.getByText(
-				"Its volumes (recoverable for 7 days, then erased)",
+				"Its volumes (the stored data stays on the server's disk, but cannot be restored from here)",
 			),
 		).toBeInTheDocument();
 		expect(

@@ -174,9 +174,8 @@ func validateDockerVolumeOwnership(existing DockerInfo, expected map[string]stri
 }
 
 // Remove deletes the Docker volume backing volumeID. It is idempotent on
-// "volume not found" — the soft-delete reaper calls Remove during the
-// 7-day grace and a previously-reaped volume MUST NOT cause a second pass
-// to fail.
+// "volume not found". Nothing calls it in production yet: soft-deleted
+// volumes stay on disk because no reaper has been built.
 func (d *DockerDriver) Remove(ctx context.Context, volumeID string, force bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
