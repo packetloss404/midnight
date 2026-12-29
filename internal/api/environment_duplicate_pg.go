@@ -275,14 +275,18 @@ func copyEnvironmentServiceConfigs(ctx context.Context, tx *pg.Tx, source, targe
 			health_kind, health_path, health_port, health_timeout_seconds,
 			health_interval_seconds, restart_policy, restart_max_retries, replicas,
 			overlap_enabled, drain_grace_seconds,
-			cpu_limit_millicores, memory_limit_mib, created_at, updated_at
+			cpu_limit_millicores, memory_limit_mib, runtime_kind, cron_schedule,
+			cron_timeout_seconds, cron_max_attempts, cron_retry_delay_seconds,
+			created_at, updated_at
 		)
 		SELECT project_id, service_id, $1, version, root_directory, builder,
 			dockerfile_path, build_command, start_command, predeploy_command, target_port,
 			health_kind, health_path, health_port, health_timeout_seconds,
 			health_interval_seconds, restart_policy, restart_max_retries, replicas,
 			overlap_enabled, drain_grace_seconds,
-			cpu_limit_millicores, memory_limit_mib, $2, $2
+			cpu_limit_millicores, memory_limit_mib, runtime_kind, cron_schedule,
+			cron_timeout_seconds, cron_max_attempts, cron_retry_delay_seconds,
+			$2, $2
 		FROM service_environment_configs
 		WHERE environment_id=$3 AND project_id=$4`,
 		target.ID, now, source.ID, source.ProjectID,

@@ -334,6 +334,27 @@ func (d *GitHubWebhookDispatcher) DispatchTarget(
 	var preparation *PreviewPreparation
 	if intent.Preview != nil {
 		prepared, err := d.previewLifecycle.PreparePullRequest(ctx, intent)
+		if errors.Is(err, ErrPreviewCronService) {
+			if d.emitter != nil {
+				d.emitter.emit(ctx, audit.Row{
+					ResourceKind: "service",
+					ResourceID:   intent.ServiceID,
+					ProjectID:    intent.ProjectID,
+					Action:       "service.github.preview.skipped",
+					ReasonCode:   string(failurecodes.WebhookTargetPreviewUnsupported),
+					Attrs: map[string]any{
+						"reason":              err.Error(),
+						"sha":                 intent.SHA,
+						"installation_id":     intent.InstallationID,
+						"pull_request_number": intent.Preview.Number,
+					},
+				})
+			}
+			return webhook.TargetResult{}, &webhook.IgnoredTargetError{
+				Code: string(failurecodes.WebhookTargetPreviewUnsupported),
+				Err:  err,
+			}
+		}
 		if err != nil {
 			return webhook.TargetResult{}, err
 		}
@@ -345,13 +366,7 @@ func (d *GitHubWebhookDispatcher) DispatchTarget(
 		errors.Is(err, github.ErrInstallationGrantNotFound) ||
 		errors.Is(err, github.ErrRepositoryGrantNotFound) {
 		if preparation != nil && intent.Preview != nil {
-			closeIntent := intent
-			closePreview := *intent.Preview
-			closePreview.Action = previewActionDelete
-			closePreview.ExistingPreviewID = preparation.PreviewID
-			closePreview.ExistingEnvironmentID = preparation.EnvironmentID
-			closeIntent.Preview = &closePreview
-			if _, closeErr := d.previewLifecycle.ClosePullRequest(ctx, closeIntent); closeErr != nil {
+			if _, closeErr := d.previewLifecycle.ClosePullRequest(ctx, previewCloseIntent(intent, *preparation)); closeErr != nil {
 				return webhook.TargetResult{}, errors.Join(err, closeErr)
 			}
 		}

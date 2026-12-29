@@ -13,6 +13,7 @@ import (
 	"github.com/midnight/midnight/internal/db/pg"
 	"github.com/midnight/midnight/internal/idempotency"
 	"github.com/midnight/midnight/internal/secrets"
+	"github.com/midnight/midnight/internal/serviceconfig"
 	"github.com/midnight/midnight/migrations"
 )
 
@@ -223,6 +224,104 @@ func TestEnvironmentDuplicatePersistsReplayAndRollsBack(t *testing.T) {
 	if _, err := NewPostgresEnvironmentDuplicator(pool2, keyProvider2).DuplicateEnvironment(ctx, conflicting); !errors.Is(err, ErrEnvironmentDuplicateIdempotencyConflict) {
 		t.Fatalf("different-body replay error=%v, want idempotency conflict", err)
 	}
+}
+
+// TestEnvironmentDuplicateKeepsCronAndEveryConfigColumn covers a copy that used
+// to drop runtime_kind and the cron columns, which turned a scheduled job into
+// an always-on service in the new environment.
+func TestEnvironmentDuplicateKeepsCronAndEveryConfigColumn(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	container, dsn := startPostgres(t, ctx)
+	t.Cleanup(func() { _ = container.Terminate(ctx) })
+	pool := newBootPool(t, ctx, dsn)
+	defer pool.Close()
+	if _, err := (&pg.MigrationRunner{Pool: pool, FS: migrations.FS, ManifestPath: "manifest.yaml"}).Up(ctx); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+
+	resources := NewPostgresResourceStore(pool)
+	project, err := resources.CreateProject(ctx, Project{WorkspaceID: DefaultWorkspaceID, Slug: "duplicate-cron", DisplayName: "Duplicate cron"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cronService, err := resources.CreateService(ctx, Service{ProjectID: project.ID, Slug: "nightly", DisplayName: "Nightly"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	everyColumn, err := resources.CreateService(ctx, Service{ProjectID: project.ID, Slug: "every-column", DisplayName: "Every column"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := resources.CreateEnvironment(ctx, Environment{ProjectID: project.ID, Slug: "staging", Name: "Staging", Tier: "staging"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	configs := serviceconfig.NewStore(pool)
+	cronConfig := serviceconfig.Default(string(project.ID), string(cronService.ID), string(source.ID))
+	cronConfig.RuntimeKind = serviceconfig.RuntimeKindCron
+	cronConfig.StartCommand = "./nightly"
+	cronConfig.HealthKind = serviceconfig.HealthNone
+	cronConfig.RestartPolicy = serviceconfig.RestartNo
+	cronConfig.CronSchedule = "*/5 * * * *"
+	cronConfig.CronTimeout = 90 * time.Second
+	cronConfig.CronMaxAttempts = 3
+	cronConfig.CronRetryDelay = 45 * time.Second
+	saved, err := configs.Put(ctx, cronConfig, 0)
+	if err != nil {
+		t.Fatalf("seed cron config: %v", err)
+	}
+	// No valid config is non-default in every column, because cron requires
+	// one replica and no health check. The table constraints do allow it.
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO service_environment_configs (
+			project_id, service_id, environment_id, version, root_directory, builder,
+			dockerfile_path, build_command, start_command, predeploy_command, target_port,
+			health_kind, health_path, health_port, health_timeout_seconds,
+			health_interval_seconds, restart_policy, restart_max_retries, replicas,
+			overlap_enabled, drain_grace_seconds, cpu_limit_millicores, memory_limit_mib,
+			runtime_kind, cron_schedule, cron_timeout_seconds, cron_max_attempts,
+			cron_retry_delay_seconds
+		 ) VALUES ($1,$2,$3,7,'apps/job','railpack','Dockerfile.job','make','./job','./migrate',9090,
+			'http','/ready',9091,120,5,'on-failure',4,3,FALSE,15,500,256,
+			'cron','0 3 * * *',90,3,45)`,
+		project.ID, everyColumn.ID, source.ID,
+	); err != nil {
+		t.Fatalf("seed every column: %v", err)
+	}
+
+	keyProvider, err := secrets.NewMemoryKeyProvider([]byte("0123456789abcdef0123456789abcdef"), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := NewPostgresEnvironmentDuplicator(pool, keyProvider).DuplicateEnvironment(ctx, EnvironmentDuplicateRequest{
+		SourceID: source.ID, Slug: "qa", Name: "QA", Tier: "staging",
+		IdempotencyKey: idempotency.Key("environment-duplicate-cron"),
+	})
+	if err != nil {
+		t.Fatalf("duplicate: %v", err)
+	}
+	if result.CopiedServiceConfigs != 2 {
+		t.Fatalf("copied service configs = %d, want 2", result.CopiedServiceConfigs)
+	}
+
+	copied, err := configs.Get(ctx, string(project.ID), string(result.ID), string(cronService.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := saved
+	want.EnvironmentID, want.CreatedAt, want.UpdatedAt = copied.EnvironmentID, copied.CreatedAt, copied.UpdatedAt
+	if copied != want {
+		t.Errorf("copied cron config = %+v, want %+v", copied, want)
+	}
+	if err := serviceconfig.Validate(copied); err != nil {
+		t.Errorf("copied cron config is not deployable: %v", err)
+	}
+	assertServiceConfigRowCopied(t, ctx, pool, string(project.ID), string(everyColumn.ID), string(source.ID), string(result.ID))
 }
 
 func omissionCount(omissions []EnvironmentDuplicateOmission, resource string) int {

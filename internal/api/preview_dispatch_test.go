@@ -4,10 +4,12 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/midnight/midnight/internal/failurecodes"
 	githubapp "github.com/midnight/midnight/internal/integrations/github"
 	"github.com/midnight/midnight/internal/webhook"
 )
@@ -16,6 +18,8 @@ type previewLifecycleStub struct {
 	intents   []githubapp.DeployIntent
 	event     githubapp.PullRequestEvent
 	planCalls int
+	// prepareErr is returned by PreparePullRequest.
+	prepareErr error
 }
 
 func (s *previewLifecycleStub) PlanPullRequest(_ context.Context, event githubapp.PullRequestEvent, _ time.Time, _ string) ([]githubapp.DeployIntent, error) {
@@ -23,8 +27,8 @@ func (s *previewLifecycleStub) PlanPullRequest(_ context.Context, event githubap
 	s.event = event
 	return s.intents, nil
 }
-func (*previewLifecycleStub) PreparePullRequest(context.Context, githubapp.DeployIntent) (PreviewPreparation, error) {
-	return PreviewPreparation{}, nil
+func (s *previewLifecycleStub) PreparePullRequest(context.Context, githubapp.DeployIntent) (PreviewPreparation, error) {
+	return PreviewPreparation{}, s.prepareErr
 }
 func (*previewLifecycleStub) ClosePullRequest(context.Context, githubapp.DeployIntent) (PreviewEnvironmentView, error) {
 	return PreviewEnvironmentView{}, nil
@@ -126,6 +130,39 @@ func TestGitHubPreviewDeployFetchesPullRefButPinsExactHeadSHA(t *testing.T) {
 		staged.commits[0].Deployment.SHA != sha ||
 		staged.commits[0].Deployment.EnvironmentID != "env_preview" {
 		t.Fatalf("preview source=%#v deployment=%#v", payload.Request.Source, staged.commits[0].Deployment)
+	}
+}
+
+func TestGitHubPreviewDispatchIgnoresCronServiceWithoutDeploying(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	intent := githubapp.DeployIntent{ServiceID: "svc_nightly", ProjectID: "prj_acme", WorkspaceID: "wrk_acme",
+		Repo: "acme/web", RepositoryID: 7700, CloneURL: "https://github.com/acme/web.git",
+		Ref: "refs/heads/main", SHA: sha, InstallationID: 77,
+		InstallationGrantResourceVersion: 1, RepositoryGrantResourceVersion: 2, LinkVersion: 3,
+		IdempotencyKey: "github-pr-preview-cron", Preview: &githubapp.PullRequestPreviewIntent{
+			Action: previewActionUpsert, DeliveryID: "delivery-pr", Number: 42, BaseBranch: "main",
+			HeadRepositoryID: 7700, HeadRepository: "acme/web", HeadBranch: "feature", HeadSHA: sha}}
+	lifecycle := &previewLifecycleStub{intents: []githubapp.DeployIntent{intent}, prepareErr: ErrPreviewCronService}
+	staged := &recordingGitHubBuildIntake{}
+	dispatcher := NewGitHubWebhookDispatcher(
+		NewMemoryResourceStore(), NewMemoryOperationStore(), &recordingQueueStore{}, nil, time.Now, nil,
+	).WithStagedWorkOutbox(staged).WithPreviewLifecycle(lifecycle)
+	delivery := webhook.ReceivedDelivery{
+		Provider: webhook.ProviderGitHub, EventType: string(githubapp.EventPullRequest),
+		DeliveryID: "delivery-pr", ReceivedAt: time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC),
+		Body: previewPullRequestPayload("opened", sha),
+	}
+	plan, err := dispatcher.Plan(t.Context(), delivery)
+	if err != nil || len(plan.Targets) != 1 {
+		t.Fatalf("plan=%#v err=%v", plan, err)
+	}
+	_, err = dispatcher.DispatchTarget(t.Context(), delivery, plan.Targets[0])
+	var ignored *webhook.IgnoredTargetError
+	if !errors.As(err, &ignored) || ignored.Code != string(failurecodes.WebhookTargetPreviewUnsupported) {
+		t.Fatalf("dispatch error = %#v, want an ignored target with %s", err, failurecodes.WebhookTargetPreviewUnsupported)
+	}
+	if len(staged.commits) != 0 {
+		t.Fatalf("staged commits = %d, want none for a skipped preview", len(staged.commits))
 	}
 }
 

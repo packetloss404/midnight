@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/midnight/midnight/internal/queue"
 	"github.com/midnight/midnight/internal/router"
 	"github.com/midnight/midnight/internal/secrets"
+	"github.com/midnight/midnight/internal/serviceconfig"
 	"github.com/midnight/midnight/migrations"
 	"github.com/midnight/midnight/pkg/orailtypes"
 )
@@ -229,6 +231,185 @@ func TestGitHubPreviewLifecycleCreatesIsolatesAttachesAndCleansUp(t *testing.T) 
 	if err := pool.QueryRow(ctx, `SELECT deleted_at FROM environments WHERE id=$1`, forkPrepared.EnvironmentID).Scan(&deletedAt); err != nil || deletedAt == nil {
 		t.Fatalf("expired environment deleted_at=%v err=%v", deletedAt, err)
 	}
+}
+
+// TestGitHubPreviewLifecycleSkipsCronServices covers a preview that used to
+// copy a cron service without its kind and schedule, so that opening a pull
+// request ran the job as an ordinary service.
+func TestGitHubPreviewLifecycleSkipsCronServices(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	container, dsn := startPostgres(t, ctx)
+	t.Cleanup(func() { _ = container.Terminate(ctx) })
+	pool := newBootPool(t, ctx, dsn)
+	defer pool.Close()
+	if _, err := (&pg.MigrationRunner{Pool: pool, FS: migrations.FS, ManifestPath: "manifest.yaml"}).Up(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC)
+	resources := NewPostgresResourceStore(pool)
+	project, err := resources.CreateProject(ctx, Project{WorkspaceID: DefaultWorkspaceID, Slug: "preview-cron", DisplayName: "Preview cron"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	production, err := resources.CreateEnvironment(ctx, Environment{ProjectID: project.ID, Slug: "production", Name: "Production", Tier: "production"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyProvider, err := secrets.NewMemoryKeyProvider([]byte("0123456789abcdef0123456789abcdef"), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes := router.NewPostgresDurableRouteStore(pool)
+	routes.Now = func() time.Time { return now }
+	actions := NewPostgresDeploymentActionStore(pool)
+	actions.Now = func() time.Time { return now }
+	// Preparation reads the grants from the intent, so no source link is needed.
+	lifecycle := NewPostgresGitHubPreviewLifecycle(pool, nil, keyProvider, routes, actions, "apps.example.test")
+	lifecycle.Now = func() time.Time { return now }
+	installation := githubapp.InstallationGrant{ResourceVersion: 1, CreatedAt: now, UpdatedAt: now}
+	repository := githubapp.RepositoryGrant{ResourceVersion: 1, CreatedAt: now, UpdatedAt: now, VerifiedAt: now}
+	link := githubapp.DurableServiceLink{ResourceVersion: 1, CreatedAt: now, UpdatedAt: now, LinkRepositoryAccessVerifiedAt: now}
+	configs := serviceconfig.NewStore(pool)
+	newService := func(slug string) Service {
+		t.Helper()
+		service, err := resources.CreateService(ctx, Service{ProjectID: project.ID, Slug: slug, DisplayName: slug})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return service
+	}
+	cronConfig := func(service Service) serviceconfig.Config {
+		config := serviceconfig.Default(string(project.ID), string(service.ID), string(production.ID))
+		config.RuntimeKind = serviceconfig.RuntimeKindCron
+		config.StartCommand = "./nightly"
+		config.HealthKind = serviceconfig.HealthNone
+		config.RestartPolicy = serviceconfig.RestartNo
+		config.CronSchedule = "*/5 * * * *"
+		return config
+	}
+
+	t.Run("creates nothing", func(t *testing.T) {
+		service := newService("nightly")
+		if _, err := configs.Put(ctx, cronConfig(service), 0); err != nil {
+			t.Fatal(err)
+		}
+		for _, fork := range []bool{false, true} {
+			intent := previewIntegrationIntent(service, project, installation, repository, link, 42, strings.Repeat("a", 40), fork)
+			prepared, err := lifecycle.PreparePullRequest(ctx, intent)
+			if !errors.Is(err, ErrPreviewCronService) || prepared != (PreviewPreparation{}) {
+				t.Fatalf("fork=%t prepared=%#v err=%v, want ErrPreviewCronService", fork, prepared, err)
+			}
+		}
+		var environments, previews, copies int
+		if err := pool.QueryRow(ctx, `SELECT
+			(SELECT count(*) FROM environments WHERE project_id=$1 AND tier='preview'),
+			(SELECT count(*) FROM github_pull_request_previews WHERE service_id=$2),
+			(SELECT count(*) FROM service_environment_configs WHERE service_id=$2 AND environment_id<>$3)`,
+			project.ID, service.ID, production.ID).Scan(&environments, &previews, &copies); err != nil {
+			t.Fatal(err)
+		}
+		if environments != 0 || previews != 0 || copies != 0 {
+			t.Fatalf("skipped preview left environments=%d previews=%d configs=%d", environments, previews, copies)
+		}
+	})
+
+	t.Run("closes a preview made before the service became cron", func(t *testing.T) {
+		service := newService("worker")
+		config := serviceconfig.Default(string(project.ID), string(service.ID), string(production.ID))
+		saved, err := configs.Put(ctx, config, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		intent := previewIntegrationIntent(service, project, installation, repository, link, 43, strings.Repeat("b", 40), false)
+		prepared, err := lifecycle.PreparePullRequest(ctx, intent)
+		if err != nil {
+			t.Fatalf("prepare before cron: %v", err)
+		}
+		// A preview with a finished deployment takes the replay path for the
+		// same commit, which must not bypass the cron check.
+		for _, statement := range []string{
+			`INSERT INTO deployments (
+				id,project_id,service_id,environment_id,action,source_type,state,active,trigger_key,created_at,updated_at
+			) SELECT 'dep_preview_cron',project_id,service_id,environment_id,'deploy_source','git','queued',FALSE,'preview-cron',created_at,created_at
+			    FROM github_pull_request_previews WHERE id=$1`,
+			`UPDATE github_pull_request_previews SET deployment_id='dep_preview_cron',state='deploying' WHERE id=$1`,
+			`UPDATE deployments SET state='failed',failure_code='BUILD_FAILED',runtime_desired_state='removed',completed_at=created_at
+			  WHERE id=(SELECT deployment_id FROM github_pull_request_previews WHERE id=$1)`,
+		} {
+			if _, err := pool.Exec(ctx, statement, prepared.PreviewID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if replayed, err := lifecycle.PreparePullRequest(ctx, intent); err != nil || replayed != prepared {
+			t.Fatalf("replay before cron = %#v err=%v", replayed, err)
+		}
+
+		cron, err := configs.Put(ctx, cronConfig(service), saved.Version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := lifecycle.PreparePullRequest(ctx, intent); !errors.Is(err, ErrPreviewCronService) {
+			t.Fatalf("prepare after cron err=%v, want ErrPreviewCronService", err)
+		}
+		var state string
+		var environmentDeleted bool
+		readPreview := func() {
+			t.Helper()
+			if err := pool.QueryRow(ctx, `SELECT p.state,e.deleted_at IS NOT NULL
+				FROM github_pull_request_previews p JOIN environments e ON e.id=p.environment_id WHERE p.id=$1`,
+				prepared.PreviewID).Scan(&state, &environmentDeleted); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if readPreview(); state != "deleted" || !environmentDeleted {
+			t.Fatalf("preview state=%q environment deleted=%t, want it removed", state, environmentDeleted)
+		}
+		// A later event for the same pull request must not bring it back.
+		if _, err := lifecycle.PreparePullRequest(ctx, intent); !errors.Is(err, ErrPreviewCronService) {
+			t.Fatalf("repeat prepare err=%v, want ErrPreviewCronService", err)
+		}
+		if readPreview(); state != "deleted" || !environmentDeleted {
+			t.Fatalf("repeat event left state=%q environment deleted=%t", state, environmentDeleted)
+		}
+
+		if _, err := configs.Put(ctx, config, cron.Version); err != nil {
+			t.Fatal(err)
+		}
+		if restored, err := lifecycle.PreparePullRequest(ctx, intent); err != nil || restored.PreviewID != prepared.PreviewID {
+			t.Fatalf("prepare after leaving cron = %#v err=%v", restored, err)
+		}
+		if readPreview(); state != "refreshing" || environmentDeleted {
+			t.Fatalf("restored state=%q environment deleted=%t", state, environmentDeleted)
+		}
+	})
+
+	t.Run("copies every other config column", func(t *testing.T) {
+		service := newService("every-column")
+		if _, err := pool.Exec(ctx, `INSERT INTO service_environment_configs (
+			project_id,service_id,environment_id,version,root_directory,builder,
+			dockerfile_path,build_command,start_command,predeploy_command,target_port,
+			health_kind,health_path,health_port,health_timeout_seconds,
+			health_interval_seconds,restart_policy,restart_max_retries,replicas,
+			overlap_enabled,drain_grace_seconds,cpu_limit_millicores,memory_limit_mib,
+			cron_timeout_seconds,cron_max_attempts,cron_retry_delay_seconds
+		) VALUES ($1,$2,$3,7,'apps/web','railpack','Dockerfile.web','make','./web','./migrate',9090,
+			'http','/ready',9091,120,5,'on-failure',4,3,FALSE,15,500,256,90,3,45)`,
+			project.ID, service.ID, production.ID); err != nil {
+			t.Fatal(err)
+		}
+		prepared, err := lifecycle.PreparePullRequest(ctx, previewIntegrationIntent(service, project, installation, repository, link, 44, strings.Repeat("c", 40), false))
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertServiceConfigRowCopied(t, ctx, pool, string(project.ID), string(service.ID), string(production.ID), prepared.EnvironmentID,
+			// See copyPreviewServiceConfigInTx for why these two stay behind.
+			"runtime_kind", "cron_schedule")
+	})
 }
 
 func previewIntegrationIntent(service Service, project Project, installation githubapp.InstallationGrant, repository githubapp.RepositoryGrant, link githubapp.DurableServiceLink, number int, sha string, fork bool) githubapp.DeployIntent {

@@ -196,6 +196,9 @@ func (c *PostgresGitHubPreviewLifecycle) planPreviewClose(
 	return out, nil
 }
 
+// PreparePullRequest creates or refreshes the preview environment. It returns
+// ErrPreviewCronService when the service is a cron job in production, after
+// closing any preview made while the service was still an ordinary one.
 func (c *PostgresGitHubPreviewLifecycle) PreparePullRequest(
 	ctx context.Context,
 	intent githubapp.DeployIntent,
@@ -210,7 +213,26 @@ func (c *PostgresGitHubPreviewLifecycle) PreparePullRequest(
 		out, err = c.preparePullRequestInTx(ctx, tx, intent, now)
 		return err
 	})
+	if errors.Is(err, ErrPreviewCronService) {
+		if out.PreviewID != "" {
+			if _, closeErr := c.ClosePullRequest(ctx, previewCloseIntent(intent, out)); closeErr != nil {
+				return PreviewPreparation{}, fmt.Errorf("close preview of cron service: %w", closeErr)
+			}
+		}
+		return PreviewPreparation{}, err
+	}
 	return out, err
+}
+
+// previewCloseIntent turns an upsert intent into the close of the preview that
+// it prepared.
+func previewCloseIntent(intent githubapp.DeployIntent, prepared PreviewPreparation) githubapp.DeployIntent {
+	preview := *intent.Preview
+	preview.Action = previewActionDelete
+	preview.ExistingPreviewID = prepared.PreviewID
+	preview.ExistingEnvironmentID = prepared.EnvironmentID
+	intent.Preview = &preview
+	return intent
 }
 
 func (c *PostgresGitHubPreviewLifecycle) validatePrepare(intent githubapp.DeployIntent) error {
@@ -229,6 +251,8 @@ func (c *PostgresGitHubPreviewLifecycle) validatePrepare(intent githubapp.Deploy
 	return nil
 }
 
+// preparePullRequestInTx identifies an existing preview in its result when it
+// fails with ErrPreviewCronService, so that the caller can close it.
 func (c *PostgresGitHubPreviewLifecycle) preparePullRequestInTx(
 	ctx context.Context,
 	tx *pg.Tx,
@@ -252,6 +276,12 @@ func (c *PostgresGitHubPreviewLifecycle) preparePullRequestInTx(
 	newPreview := errors.Is(err, pgx.ErrNoRows)
 	if err != nil && !newPreview {
 		return PreviewPreparation{}, fmt.Errorf("lock preview mapping: %w", err)
+	}
+	if !newPreview {
+		// Check before the replay shortcut below, which would keep the preview.
+		if err := rejectCronPreviewInTx(ctx, tx, intent.ProjectID, sourceEnvironmentID, intent.ServiceID); err != nil {
+			return PreviewPreparation{PreviewID: previewID, EnvironmentID: environmentID}, err
+		}
 	}
 	if !newPreview && existingDeploymentID != "" && existingHeadSHA == preview.HeadSHA &&
 		existingLinkVersion == intent.LinkVersion &&
@@ -278,6 +308,9 @@ func (c *PostgresGitHubPreviewLifecycle) preparePullRequestInTx(
 			 WHERE project_id=$1 AND slug='production' AND deleted_at IS NULL
 			 FOR SHARE`, intent.ProjectID).Scan(&sourceEnvironmentID); err != nil {
 			return PreviewPreparation{}, fmt.Errorf("preview production environment: %w", err)
+		}
+		if err := rejectCronPreviewInTx(ctx, tx, intent.ProjectID, sourceEnvironmentID, intent.ServiceID); err != nil {
+			return PreviewPreparation{}, err
 		}
 		previewID = mintID(orailtypes.IDPrefix("prv"))
 		environmentID = string(defaultResourceID(orailtypes.IDPrefixEnvironment))
@@ -386,6 +419,30 @@ func (c *PostgresGitHubPreviewLifecycle) preparePullRequestInTx(
 	return PreviewPreparation{PreviewID: previewID, EnvironmentID: environmentID, URL: previewURL}, nil
 }
 
+// rejectCronPreviewInTx locks the source config so that the service cannot
+// become a cron job between this check and the copy.
+func rejectCronPreviewInTx(ctx context.Context, tx *pg.Tx, projectID, sourceEnvironmentID, serviceID string) error {
+	var runtimeKind string
+	err := tx.QueryRow(ctx, `SELECT runtime_kind FROM service_environment_configs
+		 WHERE project_id=$1 AND environment_id=$2 AND service_id=$3 FOR SHARE`,
+		projectID, sourceEnvironmentID, serviceID).Scan(&runtimeKind)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("preview service kind: %w", err)
+	}
+	if runtimeKind == serviceconfig.RuntimeKindCron {
+		return ErrPreviewCronService
+	}
+	return nil
+}
+
+// copyPreviewServiceConfigInTx copies the source config into the preview. It
+// leaves out runtime_kind and cron_schedule: rejectCronPreviewInTx already
+// turned cron services away, and the public route that every preview gets makes
+// the executor refuse a background service. A background service therefore
+// still runs as an ordinary one in its preview.
 func copyPreviewServiceConfigInTx(ctx context.Context, tx *pg.Tx, sourceEnvironmentID, targetEnvironmentID, projectID, serviceID string, restricted bool, now time.Time) error {
 	replicas := "replicas"
 	if restricted {
@@ -397,12 +454,14 @@ func copyPreviewServiceConfigInTx(ctx context.Context, tx *pg.Tx, sourceEnvironm
 		health_kind,health_path,health_port,health_timeout_seconds,
 		health_interval_seconds,restart_policy,restart_max_retries,replicas,
 		overlap_enabled,drain_grace_seconds,cpu_limit_millicores,memory_limit_mib,
+		cron_timeout_seconds,cron_max_attempts,cron_retry_delay_seconds,
 		created_at,updated_at
 	) SELECT project_id,service_id,$1,version,root_directory,builder,dockerfile_path,
 		build_command,start_command,predeploy_command,target_port,health_kind,health_path,
 		health_port,health_timeout_seconds,health_interval_seconds,restart_policy,
 		restart_max_retries,` + replicas + `,overlap_enabled,drain_grace_seconds,
-		cpu_limit_millicores,memory_limit_mib,$2,$2
+		cpu_limit_millicores,memory_limit_mib,
+		cron_timeout_seconds,cron_max_attempts,cron_retry_delay_seconds,$2,$2
 	  FROM service_environment_configs
 	 WHERE project_id=$3 AND environment_id=$4 AND service_id=$5`
 	if _, err := tx.Exec(ctx, query, targetEnvironmentID, now, projectID, sourceEnvironmentID, serviceID); err != nil {

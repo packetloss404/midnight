@@ -3,6 +3,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	githubapp "github.com/midnight/midnight/internal/integrations/github"
@@ -14,6 +15,12 @@ const (
 	previewActionUpsert = "upsert"
 	previewActionDelete = "delete"
 )
+
+// ErrPreviewCronService means the service runs on a cron schedule, so its pull
+// requests get no preview. A same-repository preview holds copies of the
+// production variables, and a job running with them would repeat its side
+// effects.
+var ErrPreviewCronService = errors.New("preview lifecycle: cron services do not get pull request previews")
 
 // PreviewEnvironmentView is the redaction-safe service-scoped product view.
 type PreviewEnvironmentView struct {

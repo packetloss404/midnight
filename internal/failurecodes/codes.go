@@ -123,6 +123,9 @@ const (
 	// WebhookTargetAuthorityChanged records deliberate suppression after source
 	// grant or link authority changed.
 	WebhookTargetAuthorityChanged Code = "WEBHOOK_TARGET_AUTHORITY_CHANGED"
+	// WebhookTargetPreviewUnsupported records a pull request preview that was
+	// skipped because the service kind does not get previews.
+	WebhookTargetPreviewUnsupported Code = "WEBHOOK_TARGET_PREVIEW_UNSUPPORTED"
 	// WebhookTargetInvalid is the permanent target-invariant fallback.
 	WebhookTargetInvalid Code = "WEBHOOK_TARGET_INVALID"
 	// WebhookTargetDispatchFailed marks a retryable downstream intake failure.
@@ -485,6 +488,7 @@ var registered = map[Code]struct{}{
 	WebhookTargetPayloadCorrupt:            {},
 	WebhookTargetSnapshotMismatch:          {},
 	WebhookTargetAuthorityChanged:          {},
+	WebhookTargetPreviewUnsupported:        {},
 	WebhookTargetInvalid:                   {},
 	WebhookTargetDispatchFailed:            {},
 	WebhookTargetAttemptsExhausted:         {},
@@ -668,6 +672,7 @@ var recoveryHints = map[Code]string{
 	WebhookTargetPayloadCorrupt:            "Do not redrive the corrupt target; restore verified retained data or submit a new provider delivery.",
 	WebhookTargetSnapshotMismatch:          "Inspect planner/dispatcher version skew and submit a new delivery only after the immutable snapshot contract is repaired.",
 	WebhookTargetAuthorityChanged:          "Confirm the current installation, repository grant, and service link; relink and submit a new delivery if deployment is still intended.",
+	WebhookTargetPreviewUnsupported:        "No action is needed. Cron services do not get pull request previews; duplicate an environment to test a schedule.",
 	WebhookTargetInvalid:                   "Repair the permanent target invariant before submitting a new provider delivery.",
 	WebhookTargetDispatchFailed:            "Restore staged-intake dependencies and allow the bounded target retry to continue.",
 	WebhookTargetAttemptsExhausted:         "Fix the downstream dependency, then redrive the dead-letter delivery to start a new target attempt cycle.",
@@ -822,6 +827,7 @@ var orderedCodes = []Code{
 	WebhookTargetPayloadCorrupt,
 	WebhookTargetSnapshotMismatch,
 	WebhookTargetAuthorityChanged,
+	WebhookTargetPreviewUnsupported,
 	WebhookTargetInvalid,
 	WebhookTargetDispatchFailed,
 	WebhookTargetAttemptsExhausted,
