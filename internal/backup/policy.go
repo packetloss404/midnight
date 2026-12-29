@@ -111,6 +111,61 @@ func (s *PostgresVolumeRunStore) DeletePolicy(ctx context.Context, volumeID, pol
 	return nil
 }
 
+// copyPoliciesTx gives the replacement of an applied restore the backup
+// policies of its source, so the service keeps its scheduled backups.
+//
+// The policies are copied, not moved: the source's earlier runs refer to the
+// existing rows, and EnqueueDuePolicies ignores them once the source is
+// restore_retained. The replacement has no policies yet, because CreatePolicy
+// refuses a restore_staged volume, so (volume_id, schedule_kind) stays unique.
+//
+// next_run_at is carried over unchanged. It is a calendar boundary, so a future
+// value is the one a new policy would get. A value already in the past stays
+// due: the occurrence that the source missed becomes one catch-up run of the
+// replacement, where recomputing it could skip a backup for up to a month.
+// last_run_at stays empty because the replacement has never been backed up.
+//
+// The row lock waits for a scheduler pass that is advancing the same policies,
+// so an occurrence that already ran for the source is not copied as still due.
+func (s *PostgresVolumeRunStore) copyPoliciesTx(ctx context.Context, tx *dbpg.Tx, sourceID, replacementID string, now time.Time) error {
+	rows, err := tx.Query(ctx, `
+SELECT `+volumeBackupPolicyColumns+`
+  FROM volume_backup_policies
+ WHERE volume_id=$1
+ ORDER BY schedule_kind
+ FOR SHARE`, sourceID)
+	if err != nil {
+		return err
+	}
+	policies := make([]VolumeBackupPolicy, 0)
+	for rows.Next() {
+		var policy VolumeBackupPolicy
+		if err := rows.Scan(volumeBackupPolicyTargets(&policy)...); err != nil {
+			rows.Close()
+			return err
+		}
+		policies = append(policies, policy)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, policy := range policies {
+		if _, err := tx.Exec(ctx, `
+INSERT INTO volume_backup_policies(
+    id,volume_id,project_id,environment_id,service_id,schedule_kind,enabled,
+    retention_seconds,next_run_at,created_at,updated_at
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10)`,
+			s.newID("vbp"), replacementID, policy.ProjectID, policy.EnvironmentID,
+			policy.ServiceID, policy.ScheduleKind, policy.Enabled,
+			policy.RetentionSeconds, policy.NextRunAt, now,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // EnqueueDuePolicies advances each policy and creates the backup run plus
 // cleanup-queue job in the same transaction. A worker/API crash cannot leave a
 // policy advanced without its work or enqueue the same scheduled occurrence

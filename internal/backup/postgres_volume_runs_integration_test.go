@@ -7,6 +7,8 @@ package backup_test
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
@@ -209,6 +211,34 @@ func TestPostgresVolumeBackupRestoreRestartAndStagedSwap(t *testing.T) {
 	if len(activeBeforeApply) != 1 || activeBeforeApply[0].ID != source.ID {
 		t.Fatalf("active volumes before apply = %#v", activeBeforeApply)
 	}
+
+	// Before the apply, the source has an enabled daily and a disabled weekly
+	// policy with different retentions, and both are overdue.
+	runStore.IDFactory = func(prefix string) string { return prefix + "_weekly" }
+	weekly, err := runStore.CreatePolicy(ctx, backup.CreateVolumeBackupPolicy{
+		VolumeID: source.ID, ScheduleKind: "weekly", RetentionSeconds: 30 * 24 * 60 * 60,
+	})
+	if err != nil {
+		t.Fatalf("CreatePolicy weekly: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`UPDATE volume_backup_policies SET enabled=(id<>$1),next_run_at=$2 WHERE volume_id=$3`,
+		weekly.ID, dueAt, source.ID); err != nil {
+		t.Fatal(err)
+	}
+	sourcePolicies, err := runStore.ListPolicies(ctx, source.ID)
+	if err != nil {
+		t.Fatalf("ListPolicies before apply: %v", err)
+	}
+	if len(sourcePolicies) != 2 || sourcePolicies[0].ID != policy.ID || !sourcePolicies[0].Enabled ||
+		sourcePolicies[1].ID != weekly.ID || sourcePolicies[1].Enabled {
+		t.Fatalf("source policies before apply = %#v", sourcePolicies)
+	}
+	policyIDs := 0
+	runStore.IDFactory = func(prefix string) string {
+		policyIDs++
+		return fmt.Sprintf("%s_restored_%d", prefix, policyIDs)
+	}
 	restoreRun, err = runStore.ApplyRestore(ctx, restoreRun.ID)
 	if err != nil {
 		t.Fatalf("ApplyRestore: %v", err)
@@ -233,24 +263,47 @@ func TestPostgresVolumeBackupRestoreRestartAndStagedSwap(t *testing.T) {
 		t.Fatalf("source status = %q", retained.Status)
 	}
 
-	// The retained source keeps its policy. Once that policy is due again it
-	// must not stop backups of the volume that replaced it.
-	replacementPolicy, err := runStore.CreatePolicy(ctx, backup.CreateVolumeBackupPolicy{
-		VolumeID: replacementID, ScheduleKind: "daily", RetentionSeconds: 7 * 24 * 60 * 60,
-	})
+	// The replacement takes over the source's schedules, and the source keeps
+	// its own rows because its earlier runs refer to them.
+	keptPolicies, err := runStore.ListPolicies(ctx, source.ID)
 	if err != nil {
-		t.Fatalf("CreatePolicy for replacement: %v", err)
+		t.Fatalf("ListPolicies for source: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE volume_backup_policies SET next_run_at=$1`, dueAt); err != nil {
-		t.Fatal(err)
+	if !reflect.DeepEqual(keptPolicies, sourcePolicies) {
+		t.Fatalf("source policies after apply = %#v, want unchanged %#v", keptPolicies, sourcePolicies)
 	}
+	replacementPolicies, err := runStore.ListPolicies(ctx, replacementID)
+	if err != nil {
+		t.Fatalf("ListPolicies for replacement: %v", err)
+	}
+	if len(replacementPolicies) != len(sourcePolicies) {
+		t.Fatalf("replacement policies = %#v, want copies of %#v", replacementPolicies, sourcePolicies)
+	}
+	for i, got := range replacementPolicies {
+		want := sourcePolicies[i]
+		if got.ID == want.ID || got.VolumeID != replacementID ||
+			got.ScheduleKind != want.ScheduleKind || got.RetentionSeconds != want.RetentionSeconds ||
+			got.Enabled != want.Enabled || !got.NextRunAt.Equal(want.NextRunAt) || got.LastRunAt != nil {
+			t.Fatalf("replacement policy = %#v, want a copy of %#v", got, want)
+		}
+	}
+
+	// The daily policy was already due when the restore was applied. That
+	// occurrence is backed up once, from the replacement. The retained source
+	// and the disabled weekly policy, both due as well, are not.
 	runStore.IDFactory = func(prefix string) string { return prefix + "_after_restore" }
 	scheduled, err = runStore.EnqueueDuePolicies(ctx, time.Now().UTC(), 10)
 	if err != nil {
 		t.Fatalf("EnqueueDuePolicies after restore: %v", err)
 	}
-	if len(scheduled) != 1 || scheduled[0].Run.PolicyID != replacementPolicy.ID {
-		t.Fatalf("scheduled work after restore = %#v", scheduled)
+	if len(scheduled) != 1 || scheduled[0].Run.VolumeID != replacementID ||
+		scheduled[0].Run.PolicyID != replacementPolicies[0].ID ||
+		scheduled[0].Run.TriggerKind != "daily" {
+		t.Fatalf("scheduled work after restore = %#v, want one daily run for the replacement", scheduled)
+	}
+	replayed, err = runStore.EnqueueDuePolicies(ctx, time.Now().UTC(), 10)
+	if err != nil || len(replayed) != 0 {
+		t.Fatalf("replayed scheduled work after restore = %#v, %v", replayed, err)
 	}
 
 	pool.Close()

@@ -46,6 +46,9 @@ package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
   `404 OPERATION_NOT_FOUND`, so a script waiting for a stop never saw it finish.
   Operations in projects or restricted environments they cannot access stay
   hidden.
+- Applying a volume restore keeps the backup schedules of the service. They
+  used to stay on the replaced volume, so the restored one was never backed up
+  again. Volumes restored before this fix still need their schedule added.
 - Changeset, operation group and GitHub source reads retry transient
   PostgreSQL conflicts while rechecking the human session and permissions.
   Changeset views report configuration read failures.

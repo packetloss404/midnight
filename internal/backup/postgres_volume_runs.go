@@ -587,8 +587,9 @@ func (s *PostgresVolumeRunStore) CompleteRestore(ctx context.Context, id string,
 }
 
 // ApplyRestore atomically switches durable attachment intent to the verified
-// replacement. The source volume remains in restore_retained state and is not
-// deleted; the caller then triggers a normal redeploy to enact the change.
+// replacement, which also gets copies of the source's backup policies. The
+// source volume remains in restore_retained state and is not deleted; the
+// caller then triggers a normal redeploy to enact the change.
 func (s *PostgresVolumeRunStore) ApplyRestore(ctx context.Context, id string) (VolumeRestoreRun, error) {
 	if err := s.ready(); err != nil {
 		return VolumeRestoreRun{}, err
@@ -648,6 +649,9 @@ func (s *PostgresVolumeRunStore) ApplyRestoreTx(ctx context.Context, tx *dbpg.Tx
 	}
 	if replacementTag.RowsAffected() != 1 {
 		return VolumeRestoreRun{}, ErrVolumeRunConflict
+	}
+	if err := s.copyPoliciesTx(ctx, tx, current.SourceVolumeID, current.ReplacementVolumeID, now); err != nil {
+		return VolumeRestoreRun{}, fmt.Errorf("copy backup policies to restored volume: %w", err)
 	}
 	var out VolumeRestoreRun
 	if err := tx.QueryRow(ctx, `

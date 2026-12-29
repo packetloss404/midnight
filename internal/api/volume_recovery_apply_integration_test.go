@@ -71,6 +71,11 @@ func TestPostgresVolumeRestoreApplyAndRedeployIsAtomicAndReplaySafe(t *testing.T
 		t.Fatal(err)
 	}
 	restoreStore := backup.NewPostgresVolumeRunStore(pool)
+	if _, err := restoreStore.CreatePolicy(ctx, backup.CreateVolumeBackupPolicy{
+		VolumeID: source.ID, ScheduleKind: "daily", RetentionSeconds: 7 * 24 * 60 * 60,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	backupRun, err := restoreStore.CreateBackup(ctx, backup.CreateVolumeBackupRun{
 		VolumeID: source.ID, ObjectKey: "volumes/" + source.ID + "/atomic.mnbk",
 	})
@@ -118,12 +123,14 @@ func TestPostgresVolumeRestoreApplyAndRedeployIsAtomicAndReplaySafe(t *testing.T
 	triggerKey := "integration:restore-apply:" + restoreRun.ID
 
 	// Missing immutable config evidence makes the entire transaction roll back:
-	// no attachment swap and no partial deployment/outbox.
+	// no attachment swap, no copied backup policy and no partial
+	// deployment/outbox.
 	if _, err := coordinator.ApplyRestoreAndRedeploy(ctx, restoreRun.ID, triggerKey); !errors.Is(err, ErrDeploymentSnapshotAbsent) {
 		t.Fatalf("missing-snapshot error = %v, want ErrDeploymentSnapshotAbsent", err)
 	}
 	assertRestoreAndVolumes(t, ctx, pool, restoreRun.ID, source.ID, replacementID,
 		string(backup.VolumeRestoreStaged), "ready", "restore_staged")
+	assertTableCount(t, ctx, pool, "volume_backup_policies", 1)
 	assertTableCount(t, ctx, pool, "staged_work_outbox", 0)
 
 	if _, err := pool.Exec(ctx, `
@@ -147,6 +154,14 @@ func TestPostgresVolumeRestoreApplyAndRedeployIsAtomicAndReplaySafe(t *testing.T
 	}
 	assertRestoreAndVolumes(t, ctx, pool, restoreRun.ID, source.ID, replacementID,
 		string(backup.VolumeRestoreApplied), "restore_retained", "ready")
+	policies, err := restoreStore.ListPolicies(ctx, replacementID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(policies) != 1 || policies[0].ScheduleKind != "daily" ||
+		policies[0].RetentionSeconds != 7*24*60*60 || !policies[0].Enabled {
+		t.Fatalf("replacement backup policies = %#v, want the source's daily policy", policies)
+	}
 	assertTableCount(t, ctx, pool, "staged_work_outbox", 1)
 	assertTableCount(t, ctx, pool, "deployment_config_snapshots", 2)
 
@@ -161,6 +176,7 @@ func TestPostgresVolumeRestoreApplyAndRedeployIsAtomicAndReplaySafe(t *testing.T
 	}
 	assertTableCount(t, ctx, pool, "staged_work_outbox", 1)
 	assertTableCount(t, ctx, pool, "deployments", 2)
+	assertTableCount(t, ctx, pool, "volume_backup_policies", 2)
 }
 
 func assertRestoreAndVolumes(
