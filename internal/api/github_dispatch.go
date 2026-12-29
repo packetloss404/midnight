@@ -334,7 +334,7 @@ func (d *GitHubWebhookDispatcher) DispatchTarget(
 	var preparation *PreviewPreparation
 	if intent.Preview != nil {
 		prepared, err := d.previewLifecycle.PreparePullRequest(ctx, intent)
-		if errors.Is(err, ErrPreviewCronService) {
+		if errors.Is(err, ErrPreviewUnsupportedKind) {
 			if d.emitter != nil {
 				d.emitter.emit(ctx, audit.Row{
 					ResourceKind: "service",

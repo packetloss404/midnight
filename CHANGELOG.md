@@ -28,9 +28,10 @@ package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
 - Duplicating an environment keeps the schedule, timeout and retry settings of
   cron services, and keeps background services private. The copy used to turn
   both into ordinary services.
-- Pull requests no longer create previews for cron services. The preview used
-  to run the job as an ordinary service. An existing one is removed on the
-  next pull request event.
+- Pull requests no longer create previews for cron and background services. The
+  preview used to run both as ordinary services, which gave a private
+  background service a public URL. An existing preview is removed on the next
+  pull request event or when it expires.
 - Changeset, operation group and GitHub source reads retry transient
   PostgreSQL conflicts while rechecking the human session and permissions.
   Changeset views report configuration read failures.

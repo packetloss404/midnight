@@ -672,7 +672,7 @@ var recoveryHints = map[Code]string{
 	WebhookTargetPayloadCorrupt:            "Do not redrive the corrupt target; restore verified retained data or submit a new provider delivery.",
 	WebhookTargetSnapshotMismatch:          "Inspect planner/dispatcher version skew and submit a new delivery only after the immutable snapshot contract is repaired.",
 	WebhookTargetAuthorityChanged:          "Confirm the current installation, repository grant, and service link; relink and submit a new delivery if deployment is still intended.",
-	WebhookTargetPreviewUnsupported:        "No action is needed. Cron services do not get pull request previews; duplicate an environment to test a schedule.",
+	WebhookTargetPreviewUnsupported:        "No action is needed. Cron and background services do not get pull request previews; duplicate an environment to test one.",
 	WebhookTargetInvalid:                   "Repair the permanent target invariant before submitting a new provider delivery.",
 	WebhookTargetDispatchFailed:            "Restore staged-intake dependencies and allow the bounded target retry to continue.",
 	WebhookTargetAttemptsExhausted:         "Fix the downstream dependency, then redrive the dead-letter delivery to start a new target attempt cycle.",

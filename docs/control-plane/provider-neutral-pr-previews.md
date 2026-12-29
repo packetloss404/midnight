@@ -15,14 +15,20 @@ service-link, and commit authority into the durable webhook target.
   environment.
 - The server reconciler applies the same cleanup after the idle TTL expires.
 
-A service that runs on a cron schedule in `production` gets no preview.
-Same-repository previews hold copies of the production variables, so running
-the job from a pull request would repeat its side effects. The webhook target
-ends as ignored with `WEBHOOK_TARGET_PREVIEW_UNSUPPORTED`, and other services
-linked to the same repository still get their previews. No comment is posted
-for a preview that was never created. If a service becomes a cron job while it
-has a preview, the next `opened`, `reopened`, or `synchronize` event removes
-that preview the same way a closed pull request does.
+Only ordinary services get previews. A service that is a cron job or a
+background worker in `production` gets none, for same-repository and fork pull
+requests alike. Same-repository previews hold copies of the production
+variables, so a job running from a pull request would repeat its side effects,
+and a worker could consume production queues. Every preview also has a public
+URL, which a background service must not have.
+
+The webhook target ends as ignored with `WEBHOOK_TARGET_PREVIEW_UNSUPPORTED`,
+and other services linked to the same repository still get their previews. No
+comment is posted for a preview that was never created. If a cron or background
+service already has a preview, from before it changed kind or from an earlier
+release, the next `opened`, `reopened`, or `synchronize` event removes that
+preview the same way a closed pull request does. Until then it keeps running,
+unless the pull request closes or the idle TTL expires first.
 
 Retries are idempotent at the retained delivery target, preview mapping,
 deployment trigger, runtime action, status, and comment boundaries. A server

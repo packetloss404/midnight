@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/midnight/midnight/internal/audit"
 	"github.com/midnight/midnight/internal/failurecodes"
 	githubapp "github.com/midnight/midnight/internal/integrations/github"
 	"github.com/midnight/midnight/internal/webhook"
@@ -133,19 +135,20 @@ func TestGitHubPreviewDeployFetchesPullRefButPinsExactHeadSHA(t *testing.T) {
 	}
 }
 
-func TestGitHubPreviewDispatchIgnoresCronServiceWithoutDeploying(t *testing.T) {
+func TestGitHubPreviewDispatchIgnoresUnsupportedServiceKindWithoutDeploying(t *testing.T) {
 	sha := strings.Repeat("a", 40)
-	intent := githubapp.DeployIntent{ServiceID: "svc_nightly", ProjectID: "prj_acme", WorkspaceID: "wrk_acme",
+	intent := githubapp.DeployIntent{ServiceID: "svc_worker", ProjectID: "prj_acme", WorkspaceID: "wrk_acme",
 		Repo: "acme/web", RepositoryID: 7700, CloneURL: "https://github.com/acme/web.git",
 		Ref: "refs/heads/main", SHA: sha, InstallationID: 77,
 		InstallationGrantResourceVersion: 1, RepositoryGrantResourceVersion: 2, LinkVersion: 3,
-		IdempotencyKey: "github-pr-preview-cron", Preview: &githubapp.PullRequestPreviewIntent{
+		IdempotencyKey: "github-pr-preview-unsupported", Preview: &githubapp.PullRequestPreviewIntent{
 			Action: previewActionUpsert, DeliveryID: "delivery-pr", Number: 42, BaseBranch: "main",
 			HeadRepositoryID: 7700, HeadRepository: "acme/web", HeadBranch: "feature", HeadSHA: sha}}
-	lifecycle := &previewLifecycleStub{intents: []githubapp.DeployIntent{intent}, prepareErr: ErrPreviewCronService}
+	lifecycle := &previewLifecycleStub{intents: []githubapp.DeployIntent{intent}, prepareErr: fmt.Errorf("%w: runtime kind is background", ErrPreviewUnsupportedKind)}
 	staged := &recordingGitHubBuildIntake{}
+	chain := audit.NewMemoryChain()
 	dispatcher := NewGitHubWebhookDispatcher(
-		NewMemoryResourceStore(), NewMemoryOperationStore(), &recordingQueueStore{}, nil, time.Now, nil,
+		NewMemoryResourceStore(), NewMemoryOperationStore(), &recordingQueueStore{}, newAuditEmitter(chain, time.Now), time.Now, nil,
 	).WithStagedWorkOutbox(staged).WithPreviewLifecycle(lifecycle)
 	delivery := webhook.ReceivedDelivery{
 		Provider: webhook.ProviderGitHub, EventType: string(githubapp.EventPullRequest),
@@ -163,6 +166,21 @@ func TestGitHubPreviewDispatchIgnoresCronServiceWithoutDeploying(t *testing.T) {
 	}
 	if len(staged.commits) != 0 {
 		t.Fatalf("staged commits = %d, want none for a skipped preview", len(staged.commits))
+	}
+	rows, err := chain.Read(t.Context(), audit.Query{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var skipped []audit.Row
+	for _, row := range rows {
+		if row.Action == "service.github.preview.skipped" {
+			skipped = append(skipped, row)
+		}
+	}
+	if len(skipped) != 1 || skipped[0].ResourceID != intent.ServiceID ||
+		skipped[0].ReasonCode != string(failurecodes.WebhookTargetPreviewUnsupported) ||
+		!strings.Contains(fmt.Sprint(skipped[0].Attrs["reason"]), "background") {
+		t.Fatalf("audit rows = %#v, want one skipped preview that names the kind", rows)
 	}
 }
 

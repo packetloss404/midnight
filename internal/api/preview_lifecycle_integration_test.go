@@ -233,10 +233,10 @@ func TestGitHubPreviewLifecycleCreatesIsolatesAttachesAndCleansUp(t *testing.T) 
 	}
 }
 
-// TestGitHubPreviewLifecycleSkipsCronServices covers a preview that used to
-// copy a cron service without its kind and schedule, so that opening a pull
-// request ran the job as an ordinary service.
-func TestGitHubPreviewLifecycleSkipsCronServices(t *testing.T) {
+// TestGitHubPreviewLifecycleSkipsCronAndBackgroundServices covers previews that
+// used to copy a cron job or a background worker without its kind, so that
+// opening a pull request ran it as an ordinary service with a public URL.
+func TestGitHubPreviewLifecycleSkipsCronAndBackgroundServices(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test")
 	}
@@ -252,7 +252,7 @@ func TestGitHubPreviewLifecycleSkipsCronServices(t *testing.T) {
 
 	now := time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC)
 	resources := NewPostgresResourceStore(pool)
-	project, err := resources.CreateProject(ctx, Project{WorkspaceID: DefaultWorkspaceID, Slug: "preview-cron", DisplayName: "Preview cron"})
+	project, err := resources.CreateProject(ctx, Project{WorkspaceID: DefaultWorkspaceID, Slug: "preview-kinds", DisplayName: "Preview kinds"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,110 +283,122 @@ func TestGitHubPreviewLifecycleSkipsCronServices(t *testing.T) {
 		}
 		return service
 	}
-	cronConfig := func(service Service) serviceconfig.Config {
+	kindConfig := func(service Service, kind string) serviceconfig.Config {
 		config := serviceconfig.Default(string(project.ID), string(service.ID), string(production.ID))
-		config.RuntimeKind = serviceconfig.RuntimeKindCron
-		config.StartCommand = "./nightly"
-		config.HealthKind = serviceconfig.HealthNone
-		config.RestartPolicy = serviceconfig.RestartNo
-		config.CronSchedule = "*/5 * * * *"
+		config.RuntimeKind = kind
+		if kind == serviceconfig.RuntimeKindCron {
+			config.StartCommand = "./nightly"
+			config.HealthKind = serviceconfig.HealthNone
+			config.RestartPolicy = serviceconfig.RestartNo
+			config.CronSchedule = "*/5 * * * *"
+		}
 		return config
 	}
+	unsupportedKinds := []string{serviceconfig.RuntimeKindCron, serviceconfig.RuntimeKindBackground}
 
-	t.Run("creates nothing", func(t *testing.T) {
-		service := newService("nightly")
-		if _, err := configs.Put(ctx, cronConfig(service), 0); err != nil {
-			t.Fatal(err)
-		}
-		for _, fork := range []bool{false, true} {
-			intent := previewIntegrationIntent(service, project, installation, repository, link, 42, strings.Repeat("a", 40), fork)
+	// These run first: they expect the project to have no preview at all.
+	for _, kind := range unsupportedKinds {
+		t.Run("creates nothing for a "+kind+" service", func(t *testing.T) {
+			service := newService("only-" + kind)
+			if _, err := configs.Put(ctx, kindConfig(service, kind), 0); err != nil {
+				t.Fatal(err)
+			}
+			for _, fork := range []bool{false, true} {
+				intent := previewIntegrationIntent(service, project, installation, repository, link, 42, strings.Repeat("a", 40), fork)
+				prepared, err := lifecycle.PreparePullRequest(ctx, intent)
+				if !errors.Is(err, ErrPreviewUnsupportedKind) || prepared != (PreviewPreparation{}) {
+					t.Errorf("fork=%t prepared=%#v err=%v, want ErrPreviewUnsupportedKind", fork, prepared, err)
+				}
+			}
+			var environments, previews, copies, domains, publicRoutes int
+			if err := pool.QueryRow(ctx, `SELECT
+				(SELECT count(*) FROM environments WHERE project_id=$1 AND tier='preview'),
+				(SELECT count(*) FROM github_pull_request_previews WHERE service_id=$2),
+				(SELECT count(*) FROM service_environment_configs WHERE service_id=$2 AND environment_id<>$3),
+				(SELECT count(*) FROM domains WHERE service_id=$2),
+				(SELECT count(*) FROM http_routes WHERE service_id=$2 AND public_enabled)`,
+				project.ID, service.ID, production.ID).Scan(&environments, &previews, &copies, &domains, &publicRoutes); err != nil {
+				t.Fatal(err)
+			}
+			if environments != 0 || previews != 0 || copies != 0 || domains != 0 || publicRoutes != 0 {
+				t.Fatalf("skipped preview left environments=%d previews=%d configs=%d domains=%d public routes=%d",
+					environments, previews, copies, domains, publicRoutes)
+			}
+		})
+	}
+
+	for i, kind := range unsupportedKinds {
+		t.Run("closes a preview made before the service became "+kind, func(t *testing.T) {
+			service := newService("becomes-" + kind)
+			config := serviceconfig.Default(string(project.ID), string(service.ID), string(production.ID))
+			saved, err := configs.Put(ctx, config, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			intent := previewIntegrationIntent(service, project, installation, repository, link, 43+i, strings.Repeat("b", 40), false)
 			prepared, err := lifecycle.PreparePullRequest(ctx, intent)
-			if !errors.Is(err, ErrPreviewCronService) || prepared != (PreviewPreparation{}) {
-				t.Fatalf("fork=%t prepared=%#v err=%v, want ErrPreviewCronService", fork, prepared, err)
+			if err != nil {
+				t.Fatalf("prepare as an ordinary service: %v", err)
 			}
-		}
-		var environments, previews, copies int
-		if err := pool.QueryRow(ctx, `SELECT
-			(SELECT count(*) FROM environments WHERE project_id=$1 AND tier='preview'),
-			(SELECT count(*) FROM github_pull_request_previews WHERE service_id=$2),
-			(SELECT count(*) FROM service_environment_configs WHERE service_id=$2 AND environment_id<>$3)`,
-			project.ID, service.ID, production.ID).Scan(&environments, &previews, &copies); err != nil {
-			t.Fatal(err)
-		}
-		if environments != 0 || previews != 0 || copies != 0 {
-			t.Fatalf("skipped preview left environments=%d previews=%d configs=%d", environments, previews, copies)
-		}
-	})
-
-	t.Run("closes a preview made before the service became cron", func(t *testing.T) {
-		service := newService("worker")
-		config := serviceconfig.Default(string(project.ID), string(service.ID), string(production.ID))
-		saved, err := configs.Put(ctx, config, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		intent := previewIntegrationIntent(service, project, installation, repository, link, 43, strings.Repeat("b", 40), false)
-		prepared, err := lifecycle.PreparePullRequest(ctx, intent)
-		if err != nil {
-			t.Fatalf("prepare before cron: %v", err)
-		}
-		// A preview with a finished deployment takes the replay path for the
-		// same commit, which must not bypass the cron check.
-		for _, statement := range []string{
-			`INSERT INTO deployments (
+			// A preview with a finished deployment takes the replay path for the
+			// same commit, which must not bypass the kind check.
+			if _, err := pool.Exec(ctx, `INSERT INTO deployments (
 				id,project_id,service_id,environment_id,action,source_type,state,active,trigger_key,created_at,updated_at
-			) SELECT 'dep_preview_cron',project_id,service_id,environment_id,'deploy_source','git','queued',FALSE,'preview-cron',created_at,created_at
-			    FROM github_pull_request_previews WHERE id=$1`,
-			`UPDATE github_pull_request_previews SET deployment_id='dep_preview_cron',state='deploying' WHERE id=$1`,
-			`UPDATE deployments SET state='failed',failure_code='BUILD_FAILED',runtime_desired_state='removed',completed_at=created_at
-			  WHERE id=(SELECT deployment_id FROM github_pull_request_previews WHERE id=$1)`,
-		} {
-			if _, err := pool.Exec(ctx, statement, prepared.PreviewID); err != nil {
+			) SELECT $2,project_id,service_id,environment_id,'deploy_source','git','queued',FALSE,$2,created_at,created_at
+			    FROM github_pull_request_previews WHERE id=$1`, prepared.PreviewID, "dep_preview_"+kind); err != nil {
 				t.Fatal(err)
 			}
-		}
-		if replayed, err := lifecycle.PreparePullRequest(ctx, intent); err != nil || replayed != prepared {
-			t.Fatalf("replay before cron = %#v err=%v", replayed, err)
-		}
-
-		cron, err := configs.Put(ctx, cronConfig(service), saved.Version)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := lifecycle.PreparePullRequest(ctx, intent); !errors.Is(err, ErrPreviewCronService) {
-			t.Fatalf("prepare after cron err=%v, want ErrPreviewCronService", err)
-		}
-		var state string
-		var environmentDeleted bool
-		readPreview := func() {
-			t.Helper()
-			if err := pool.QueryRow(ctx, `SELECT p.state,e.deleted_at IS NOT NULL
-				FROM github_pull_request_previews p JOIN environments e ON e.id=p.environment_id WHERE p.id=$1`,
-				prepared.PreviewID).Scan(&state, &environmentDeleted); err != nil {
+			if _, err := pool.Exec(ctx, `UPDATE github_pull_request_previews SET deployment_id=$2,state='deploying' WHERE id=$1`,
+				prepared.PreviewID, "dep_preview_"+kind); err != nil {
 				t.Fatal(err)
 			}
-		}
-		if readPreview(); state != "deleted" || !environmentDeleted {
-			t.Fatalf("preview state=%q environment deleted=%t, want it removed", state, environmentDeleted)
-		}
-		// A later event for the same pull request must not bring it back.
-		if _, err := lifecycle.PreparePullRequest(ctx, intent); !errors.Is(err, ErrPreviewCronService) {
-			t.Fatalf("repeat prepare err=%v, want ErrPreviewCronService", err)
-		}
-		if readPreview(); state != "deleted" || !environmentDeleted {
-			t.Fatalf("repeat event left state=%q environment deleted=%t", state, environmentDeleted)
-		}
+			if _, err := pool.Exec(ctx, `UPDATE deployments SET state='failed',failure_code='BUILD_FAILED',runtime_desired_state='removed',completed_at=created_at
+				WHERE id=$1`, "dep_preview_"+kind); err != nil {
+				t.Fatal(err)
+			}
+			if replayed, err := lifecycle.PreparePullRequest(ctx, intent); err != nil || replayed != prepared {
+				t.Fatalf("replay as an ordinary service = %#v err=%v", replayed, err)
+			}
 
-		if _, err := configs.Put(ctx, config, cron.Version); err != nil {
-			t.Fatal(err)
-		}
-		if restored, err := lifecycle.PreparePullRequest(ctx, intent); err != nil || restored.PreviewID != prepared.PreviewID {
-			t.Fatalf("prepare after leaving cron = %#v err=%v", restored, err)
-		}
-		if readPreview(); state != "refreshing" || environmentDeleted {
-			t.Fatalf("restored state=%q environment deleted=%t", state, environmentDeleted)
-		}
-	})
+			changed, err := configs.Put(ctx, kindConfig(service, kind), saved.Version)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := lifecycle.PreparePullRequest(ctx, intent); !errors.Is(err, ErrPreviewUnsupportedKind) {
+				t.Fatalf("prepare as %s err=%v, want ErrPreviewUnsupportedKind", kind, err)
+			}
+			var state string
+			var environmentDeleted bool
+			readPreview := func() {
+				t.Helper()
+				if err := pool.QueryRow(ctx, `SELECT p.state,e.deleted_at IS NOT NULL
+					FROM github_pull_request_previews p JOIN environments e ON e.id=p.environment_id WHERE p.id=$1`,
+					prepared.PreviewID).Scan(&state, &environmentDeleted); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if readPreview(); state != "deleted" || !environmentDeleted {
+				t.Fatalf("preview state=%q environment deleted=%t, want it removed", state, environmentDeleted)
+			}
+			// A later event for the same pull request must not bring it back.
+			if _, err := lifecycle.PreparePullRequest(ctx, intent); !errors.Is(err, ErrPreviewUnsupportedKind) {
+				t.Fatalf("repeat prepare err=%v, want ErrPreviewUnsupportedKind", err)
+			}
+			if readPreview(); state != "deleted" || !environmentDeleted {
+				t.Fatalf("repeat event left state=%q environment deleted=%t", state, environmentDeleted)
+			}
+
+			if _, err := configs.Put(ctx, config, changed.Version); err != nil {
+				t.Fatal(err)
+			}
+			if restored, err := lifecycle.PreparePullRequest(ctx, intent); err != nil || restored.PreviewID != prepared.PreviewID {
+				t.Fatalf("prepare as an ordinary service again = %#v err=%v", restored, err)
+			}
+			if readPreview(); state != "refreshing" || environmentDeleted {
+				t.Fatalf("restored state=%q environment deleted=%t", state, environmentDeleted)
+			}
+		})
+	}
 
 	t.Run("copies every other config column", func(t *testing.T) {
 		service := newService("every-column")
@@ -402,7 +414,7 @@ func TestGitHubPreviewLifecycleSkipsCronServices(t *testing.T) {
 			project.ID, service.ID, production.ID); err != nil {
 			t.Fatal(err)
 		}
-		prepared, err := lifecycle.PreparePullRequest(ctx, previewIntegrationIntent(service, project, installation, repository, link, 44, strings.Repeat("c", 40), false))
+		prepared, err := lifecycle.PreparePullRequest(ctx, previewIntegrationIntent(service, project, installation, repository, link, 45, strings.Repeat("c", 40), false))
 		if err != nil {
 			t.Fatal(err)
 		}

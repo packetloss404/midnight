@@ -197,8 +197,8 @@ func (c *PostgresGitHubPreviewLifecycle) planPreviewClose(
 }
 
 // PreparePullRequest creates or refreshes the preview environment. It returns
-// ErrPreviewCronService when the service is a cron job in production, after
-// closing any preview made while the service was still an ordinary one.
+// ErrPreviewUnsupportedKind when the service is a cron job or a background
+// worker in production, after closing any preview that it already has.
 func (c *PostgresGitHubPreviewLifecycle) PreparePullRequest(
 	ctx context.Context,
 	intent githubapp.DeployIntent,
@@ -213,10 +213,10 @@ func (c *PostgresGitHubPreviewLifecycle) PreparePullRequest(
 		out, err = c.preparePullRequestInTx(ctx, tx, intent, now)
 		return err
 	})
-	if errors.Is(err, ErrPreviewCronService) {
+	if errors.Is(err, ErrPreviewUnsupportedKind) {
 		if out.PreviewID != "" {
 			if _, closeErr := c.ClosePullRequest(ctx, previewCloseIntent(intent, out)); closeErr != nil {
-				return PreviewPreparation{}, fmt.Errorf("close preview of cron service: %w", closeErr)
+				return PreviewPreparation{}, fmt.Errorf("close preview of unsupported service kind: %w", closeErr)
 			}
 		}
 		return PreviewPreparation{}, err
@@ -252,7 +252,7 @@ func (c *PostgresGitHubPreviewLifecycle) validatePrepare(intent githubapp.Deploy
 }
 
 // preparePullRequestInTx identifies an existing preview in its result when it
-// fails with ErrPreviewCronService, so that the caller can close it.
+// fails with ErrPreviewUnsupportedKind, so that the caller can close it.
 func (c *PostgresGitHubPreviewLifecycle) preparePullRequestInTx(
 	ctx context.Context,
 	tx *pg.Tx,
@@ -279,7 +279,7 @@ func (c *PostgresGitHubPreviewLifecycle) preparePullRequestInTx(
 	}
 	if !newPreview {
 		// Check before the replay shortcut below, which would keep the preview.
-		if err := rejectCronPreviewInTx(ctx, tx, intent.ProjectID, sourceEnvironmentID, intent.ServiceID); err != nil {
+		if err := rejectUnsupportedPreviewKindInTx(ctx, tx, intent.ProjectID, sourceEnvironmentID, intent.ServiceID); err != nil {
 			return PreviewPreparation{PreviewID: previewID, EnvironmentID: environmentID}, err
 		}
 	}
@@ -309,7 +309,7 @@ func (c *PostgresGitHubPreviewLifecycle) preparePullRequestInTx(
 			 FOR SHARE`, intent.ProjectID).Scan(&sourceEnvironmentID); err != nil {
 			return PreviewPreparation{}, fmt.Errorf("preview production environment: %w", err)
 		}
-		if err := rejectCronPreviewInTx(ctx, tx, intent.ProjectID, sourceEnvironmentID, intent.ServiceID); err != nil {
+		if err := rejectUnsupportedPreviewKindInTx(ctx, tx, intent.ProjectID, sourceEnvironmentID, intent.ServiceID); err != nil {
 			return PreviewPreparation{}, err
 		}
 		previewID = mintID(orailtypes.IDPrefix("prv"))
@@ -419,9 +419,11 @@ func (c *PostgresGitHubPreviewLifecycle) preparePullRequestInTx(
 	return PreviewPreparation{PreviewID: previewID, EnvironmentID: environmentID, URL: previewURL}, nil
 }
 
-// rejectCronPreviewInTx locks the source config so that the service cannot
-// become a cron job between this check and the copy.
-func rejectCronPreviewInTx(ctx context.Context, tx *pg.Tx, projectID, sourceEnvironmentID, serviceID string) error {
+// rejectUnsupportedPreviewKindInTx allows previews of ordinary services only.
+// It locks the source config so that the service cannot change its kind
+// between this check and the copy. A service without a config is an ordinary
+// one.
+func rejectUnsupportedPreviewKindInTx(ctx context.Context, tx *pg.Tx, projectID, sourceEnvironmentID, serviceID string) error {
 	var runtimeKind string
 	err := tx.QueryRow(ctx, `SELECT runtime_kind FROM service_environment_configs
 		 WHERE project_id=$1 AND environment_id=$2 AND service_id=$3 FOR SHARE`,
@@ -432,17 +434,15 @@ func rejectCronPreviewInTx(ctx context.Context, tx *pg.Tx, projectID, sourceEnvi
 	if err != nil {
 		return fmt.Errorf("preview service kind: %w", err)
 	}
-	if runtimeKind == serviceconfig.RuntimeKindCron {
-		return ErrPreviewCronService
+	if runtimeKind != serviceconfig.RuntimeKindService {
+		return fmt.Errorf("%w: runtime kind is %s", ErrPreviewUnsupportedKind, runtimeKind)
 	}
 	return nil
 }
 
 // copyPreviewServiceConfigInTx copies the source config into the preview. It
-// leaves out runtime_kind and cron_schedule: rejectCronPreviewInTx already
-// turned cron services away, and the public route that every preview gets makes
-// the executor refuse a background service. A background service therefore
-// still runs as an ordinary one in its preview.
+// leaves out runtime_kind and cron_schedule, which hold their defaults here:
+// rejectUnsupportedPreviewKindInTx already turned every other kind away.
 func copyPreviewServiceConfigInTx(ctx context.Context, tx *pg.Tx, sourceEnvironmentID, targetEnvironmentID, projectID, serviceID string, restricted bool, now time.Time) error {
 	replicas := "replicas"
 	if restricted {
