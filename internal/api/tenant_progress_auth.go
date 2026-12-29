@@ -42,8 +42,10 @@ func (s tenantOperationScope) valid() bool {
 
 // tenantOperationAuthorizer proves that an operation is linked through
 // exactly one canonical deployment to an environment the current human
-// session may read. A missing operation, an ambiguous lineage, and a denied
-// operation deliberately share one concealed result.
+// session may read. The link is either the deployment's own operation or one
+// of its runtime actions (stop, restart, remove). A missing operation, an
+// ambiguous lineage, and a denied operation deliberately share one concealed
+// result.
 type tenantOperationAuthorizer interface {
 	AuthorizeOperation(
 		context.Context,
@@ -117,6 +119,8 @@ func (a postgresTenantOperationAuthorizer) AuthorizeOperation(
 	workspaceRoles, projectRoles := tenantRoleNames(capability)
 	scope := tenantOperationScope{OperationID: operationID}
 	var authorized bool
+	// UNION ALL keeps an operation claimed by both a deployment and a runtime
+	// action at two rows, so exact_scope rejects it as ambiguous.
 	err := a.Pool.QueryRow(ctx, `
 		WITH canonical_deployments AS (
 			SELECT
@@ -126,6 +130,16 @@ func (a postgresTenantOperationAuthorizer) AuthorizeOperation(
 				d.environment_id
 			FROM deployments d
 			WHERE d.operation_id=$3
+			UNION ALL
+			SELECT
+				d.id,
+				d.service_id,
+				d.project_id,
+				d.environment_id
+			FROM deployment_runtime_actions a
+			JOIN deployments d
+			  ON d.id=a.deployment_id
+			WHERE a.operation_id=$3
 			LIMIT 2
 		),
 		exact_scope AS (
@@ -162,7 +176,6 @@ func (a postgresTenantOperationAuthorizer) AuthorizeOperation(
 			 AND d.service_id=authorized_scope.service_id
 			 AND d.project_id=authorized_scope.project_id
 			 AND d.environment_id=authorized_scope.environment_id
-			 AND d.operation_id=$3
 			JOIN services svc
 			  ON svc.id=d.service_id
 			 AND svc.project_id=d.project_id

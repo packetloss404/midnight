@@ -37,6 +37,11 @@ package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
   preview used to run both as ordinary services, which gave a private
   background service a public URL. An existing preview is removed on the next
   pull request event or when it expires.
+- Signed-in users can follow the stop, restart and remove operations they start.
+  Reading the operation, its events or its logs returned
+  `404 OPERATION_NOT_FOUND`, so a script waiting for a stop never saw it finish.
+  Operations in projects or restricted environments they cannot access stay
+  hidden.
 - Changeset, operation group and GitHub source reads retry transient
   PostgreSQL conflicts while rechecking the human session and permissions.
   Changeset views report configuration read failures.

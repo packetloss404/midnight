@@ -147,6 +147,65 @@ func TestPostgresTenantOperationAuthorizerRequiresOneExactCanonicalDeployment(t 
 		}
 	}
 
+	// A runtime action's operation resolves through the action row to the same
+	// deployment. An operation claimed by both an action and a deployment has no
+	// single lineage, and the schema does not prevent that, so it stays hidden.
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO operations (
+			id, kind, state, created_at, updated_at
+		) VALUES (
+			'op_scope_action','deploy','QUEUED',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP
+		);
+		INSERT INTO deployment_runtime_actions (
+			id, deployment_id, operation_id, action, trigger_key
+		) VALUES (
+			'act_scope_test','dep_scope_test','op_scope_action','stop','scope-test-stop'
+		)`); err != nil {
+		t.Fatalf("seed runtime action scope: %v", err)
+	}
+	scope, err := authorizer.AuthorizeOperation(
+		ctx,
+		principal,
+		session,
+		orailtypes.ID("op_scope_action"),
+		identity.CapabilityServiceRead,
+		now,
+	)
+	if err != nil {
+		t.Fatalf("authorize runtime action operation: %v", err)
+	}
+	if want := (tenantOperationScope{
+		OperationID:   "op_scope_action",
+		DeploymentID:  "dep_scope_test",
+		ServiceID:     "svc_scope_test",
+		ProjectID:     "prj_scope_test",
+		EnvironmentID: "env_scope_test",
+	}); scope != want {
+		t.Fatalf("runtime action scope=%#v want=%#v", scope, want)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO deployments (
+			id, project_id, service_id, environment_id, action, state,
+			operation_id, created_at, updated_at
+		) VALUES (
+			'dep_scope_claimed','prj_scope_test','svc_scope_test',
+			'env_scope_test','deploy_source','queued','op_scope_action',$1,$1
+		)`,
+		now.Add(30*time.Second),
+	); err != nil {
+		t.Fatalf("inject doubly claimed operation: %v", err)
+	}
+	if scope, err := authorizer.AuthorizeOperation(
+		ctx,
+		principal,
+		session,
+		orailtypes.ID("op_scope_action"),
+		identity.CapabilityServiceRead,
+		now,
+	); !errors.Is(err, ErrOperationNotFound) || scope.valid() {
+		t.Fatalf("doubly claimed scope=%#v error=%v, want concealed denial", scope, err)
+	}
+
 	// Migration 0044 prevents this state. Drop the test database's index so the
 	// application-level fail-closed behavior remains proven for a legacy or
 	// tampered schema.
