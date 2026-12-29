@@ -53,6 +53,10 @@ package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
   be recovered for 7 days and is then erased. Its data stays on the server's
   disk, and Midnight cannot restore the volume. How deletion works has not
   changed.
+- Operation logs for stop, restart and remove report the `platform` surface as
+  available. The log store only recognized the operation that created a
+  deployment, so `GET /api/v1alpha/operations/{id}/logs` answered
+  `log store query failed`. Logs from the original deploy are not mixed in.
 - Changeset, operation group and GitHub source reads retry transient
   PostgreSQL conflicts while rechecking the human session and permissions.
   Changeset views report configuration read failures.

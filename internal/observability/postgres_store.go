@@ -61,7 +61,10 @@ SELECT
           AND d.project_id = $1
           AND ($2 = '' OR d.environment_id = $2)
           AND ($3 = '' OR d.service_id = $3)
-          AND ($5 = '' OR d.operation_id = $5)
+          AND ($5 = '' OR d.operation_id = $5 OR d.id = (
+              SELECT a.deployment_id FROM deployment_runtime_actions a
+              WHERE a.operation_id = $5
+          ))
     ))`,
 		strings.TrimSpace(scope.ProjectID),
 		strings.TrimSpace(scope.EnvironmentID),
@@ -886,7 +889,7 @@ func (s *PostgresStore) Query(filter logrecords.Filter, cursor logrecords.Cursor
 
 func (s *PostgresStore) scopeForLegacyFilter(ctx context.Context, filter logrecords.Filter) (Scope, error) {
 	var scope Scope
-	var deployment, operation, resolvedOperation string
+	var deployment, operation string
 	if len(filter.Deployments) > 0 {
 		deployment = filter.Deployments[0]
 	}
@@ -894,21 +897,24 @@ func (s *PostgresStore) scopeForLegacyFilter(ctx context.Context, filter logreco
 		operation = filter.Operations[0]
 	}
 	err := s.Pool.QueryRow(ctx, `
-SELECT d.project_id, d.environment_id, d.service_id, d.id, COALESCE(d.operation_id,'')
+SELECT d.project_id, d.environment_id, d.service_id, d.id
 FROM deployments d
-WHERE ($1 = '' OR d.id = $1) AND ($2 = '' OR d.operation_id = $2)
+WHERE ($1 = '' OR d.id = $1)
+  AND ($2 = '' OR d.operation_id = $2 OR d.id = (
+      SELECT a.deployment_id FROM deployment_runtime_actions a
+      WHERE a.operation_id = $2
+  ))
 ORDER BY d.created_at DESC LIMIT 1`, deployment, operation).Scan(
 		&scope.ProjectID, &scope.EnvironmentID, &scope.ServiceID,
-		&scope.DeploymentID, &resolvedOperation)
+		&scope.DeploymentID)
 	if err != nil {
 		return Scope{}, fmt.Errorf("resolve operation log scope: %w", err)
 	}
-	// A deployment filter asks for every surface produced by that deployment.
-	// Docker runtime records do not claim an operation identity, so only apply
-	// the operation predicate when the caller actually supplied one.
-	if operation != "" {
-		scope.OperationID = resolvedOperation
-	}
+	// Keep the operation the caller asked for, never the deployment's own: a
+	// stop, restart or remove runs under a separate operation. Without one, a
+	// deployment filter asks for every surface produced by that deployment,
+	// because Docker runtime records do not claim an operation identity.
+	scope.OperationID = operation
 	return scope, nil
 }
 
