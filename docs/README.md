@@ -24,6 +24,8 @@ separately in `packetloss404/midnight-marketing`.
 - [Operator installation](install/operator-install-path.md),
   [live deploy proof](runtime/live-deploy-proof.md), and
   [operator readiness](runbooks/operator-readiness.md).
+- [Container cleanup](runtime/container-cleanup.md) for what the worker removes
+  from the Docker host, when, and how to change the wait.
 - [Custom-domain cutover](runbooks/custom-domain-cutover.md) for moving an
   existing service from its generated hostname to an ownership-verified host.
 - [CLI reference](../cmd/midnight/README.md), [flags](cli/flags.md),

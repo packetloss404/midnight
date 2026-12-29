@@ -57,6 +57,15 @@ package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
   available. The log store only recognized the operation that created a
   deployment, so `GET /api/v1alpha/operations/{id}/logs` answered
   `log store query failed`. Logs from the original deploy are not mixed in.
+- Stopped containers of replaced deployments and deleted services no longer pile
+  up on the Docker host. The worker removes them 7 days after they stopped,
+  once their logs are stored. Set `MIDNIGHT_WORKER_CONTAINER_RETENTION` to
+  change the wait. Rollback still works afterwards. Running containers and the
+  container of a stopped but active deployment are left alone. Finished cron
+  runs of a live service still leave one container each. See
+  [container cleanup](docs/runtime/container-cleanup.md).
+- Containers of a deleted service no longer make every log collection pass
+  report an error.
 - Changeset, operation group and GitHub source reads retry transient
   PostgreSQL conflicts while rechecking the human session and permissions.
   Changeset views report configuration read failures.
@@ -102,6 +111,10 @@ the [install path](docs/install/operator-install-path.md). For rollback,
 retain the previous verified package and a matching backup. Quiesce writers
 before restoring and recheck service health and routing. An older API may
 reuse draft revisions, so re-review pending drafts before any retry.
+The first worker start removes containers of replaced deployments and deleted
+services that stopped more than 7 days ago. Files written inside such a
+container and not to a volume are lost with it. Copy them out first, or set a
+longer `MIDNIGHT_WORKER_CONTAINER_RETENTION` before upgrading.
 Fresh-host acceptance, live provider checks and an off-host
 [restore drill](docs/runbooks/backup-restore.md) remain open.
 

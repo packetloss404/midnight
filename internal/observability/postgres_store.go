@@ -81,6 +81,40 @@ SELECT
 	return nil
 }
 
+// DeletedScopeDeployments returns those of the given deployments whose
+// service, environment or project is deleted. ValidateScope rejects telemetry
+// for them.
+func (s *PostgresStore) DeletedScopeDeployments(ctx context.Context, deploymentIDs []string) (map[string]bool, error) {
+	if s == nil || s.Pool == nil {
+		return nil, errors.New("observability store is unavailable")
+	}
+	out := make(map[string]bool)
+	if len(deploymentIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.Pool.Query(ctx, `
+SELECT d.id
+  FROM deployments d
+  JOIN services svc ON svc.id = d.service_id
+  JOIN environments e ON e.id = d.environment_id
+  JOIN projects p ON p.id = d.project_id
+ WHERE d.id = ANY($1::text[])
+   AND (svc.deleted_at IS NOT NULL OR e.deleted_at IS NOT NULL OR p.deleted_at IS NOT NULL)`,
+		deploymentIDs)
+	if err != nil {
+		return nil, fmt.Errorf("find deployments of deleted resources: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan deployment of deleted resource: %w", err)
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
 func (s *PostgresStore) IngestLog(ctx context.Context, record LogRecord) (IngestResult, error) {
 	if s == nil || s.Pool == nil {
 		return IngestResult{}, errors.New("observability store is unavailable")

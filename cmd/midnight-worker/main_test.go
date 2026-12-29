@@ -288,6 +288,29 @@ func TestNewWorkerDomainLifecycleControllerIsOptIn(t *testing.T) {
 	}
 }
 
+func TestParseWorkerConfigContainerRetention(t *testing.T) {
+	clearWorkerEnv(t)
+	const name = "MIDNIGHT_WORKER_CONTAINER_RETENTION" // not-a-failure-code
+	if cfg, err := parseWorkerConfig(nil); err != nil || cfg.ContainerRetention != 7*24*time.Hour {
+		t.Fatalf("default retention = %s, %v; want 7 days", cfg.ContainerRetention, err)
+	}
+	t.Setenv(name, "720h")
+	if cfg, err := parseWorkerConfig(nil); err != nil || cfg.ContainerRetention != 720*time.Hour {
+		t.Fatalf("retention from environment = %s, %v", cfg.ContainerRetention, err)
+	}
+	if cfg, err := parseWorkerConfig([]string{"--container-retention", "24h"}); err != nil || cfg.ContainerRetention != 24*time.Hour {
+		t.Fatalf("retention from flag = %s, %v", cfg.ContainerRetention, err)
+	}
+	// "30d" is not a Go duration. Falling back to the default would remove
+	// containers weeks before the operator asked for it.
+	for _, value := range []string{"30d", "never", "0", "0s", "-1h"} {
+		t.Setenv(name, value)
+		if _, err := parseWorkerConfig(nil); err == nil || !strings.Contains(strings.ToLower(err.Error()), "retention") {
+			t.Fatalf("retention %q: error = %v, want a retention error", value, err)
+		}
+	}
+}
+
 func TestParseWorkerConfigDerivesACMECertResolver(t *testing.T) {
 	clearWorkerEnv(t)
 	cfg, err := parseWorkerConfig([]string{
@@ -1737,6 +1760,7 @@ func clearWorkerEnv(t *testing.T) {
 		"MIDNIGHT_WORKER_RECLAIM_INTERVAL",
 		"MIDNIGHT_WORKER_POLL_INTERVAL",
 		"MIDNIGHT_WORKER_LEASE_TTL",
+		"MIDNIGHT_WORKER_CONTAINER_RETENTION", // not-a-failure-code
 		"MIDNIGHT_WORKER_USAGE_RECONCILE_INTERVAL",
 		"MIDNIGHT_WORKER_USAGE_RECONCILE_LOOKBACK",
 		"MIDNIGHT_WORKER_USAGE_RECONCILE_TIMEOUT",

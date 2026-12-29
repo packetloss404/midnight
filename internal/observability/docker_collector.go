@@ -14,6 +14,7 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	runtimedocker "github.com/midnight/midnight/internal/runtime/docker"
@@ -39,6 +40,9 @@ type DockerCollectorStore interface {
 	CollectorCheckpoint(context.Context, string) (time.Time, bool, error)
 	SaveCollectorCheckpoint(context.Context, string, time.Time) error
 	HeartbeatCollector(context.Context, string, string, error) error
+	// DeletedScopeDeployments returns those of the given deployments whose
+	// service, environment or project is deleted.
+	DeletedScopeDeployments(context.Context, []string) (map[string]bool, error)
 }
 
 type DockerCollector struct {
@@ -48,6 +52,11 @@ type DockerCollector struct {
 	Interval  time.Duration
 	Now       func() time.Time
 	Retention time.Duration
+
+	mu sync.Mutex
+	// logsRead holds, per container, when the last pass that read all of its
+	// logs began. Only containers seen in the latest pass are kept.
+	logsRead map[string]time.Time
 }
 
 func NewDockerCollector(host string, store DockerCollectorStore, id string) (*DockerCollector, error) {
@@ -125,14 +134,36 @@ func (c *DockerCollector) CollectOnce(ctx context.Context) error {
 		return fmt.Errorf("list managed containers for telemetry: %w", err)
 	}
 	var errs []error
+	deploymentIDs := make([]string, 0, len(containers.Items))
+	for _, item := range containers.Items {
+		if id := item.Labels[runtimedocker.LabelDeployment]; id != "" {
+			deploymentIDs = append(deploymentIDs, id)
+		}
+	}
+	deleted, err := c.Store.DeletedScopeDeployments(ctx, deploymentIDs)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	logsRead := make(map[string]time.Time, len(containers.Items))
 	for _, item := range containers.Items {
 		scope, ok := scopeFromDockerLabels(item.Labels)
 		if !ok {
 			errs = append(errs, fmt.Errorf("container %s has incomplete Midnight scope labels", shortID(item.ID)))
 			continue
 		}
+		if deleted[scope.DeploymentID] {
+			// The store accepts telemetry for live resources only. A deleted
+			// service can keep containers for days, so this is not an error.
+			continue
+		}
+		startedAt := c.now()
 		if err := c.collectLogs(ctx, item, scope); err != nil {
 			errs = append(errs, err)
+			if last, ok := c.lastLogsRead(item.ID); ok {
+				logsRead[item.ID] = last
+			}
+		} else {
+			logsRead[item.ID] = startedAt
 		}
 		if item.State == "running" {
 			if err := c.collectStats(ctx, item, scope); err != nil {
@@ -140,7 +171,24 @@ func (c *DockerCollector) CollectOnce(ctx context.Context) error {
 			}
 		}
 	}
+	c.mu.Lock()
+	c.logsRead = logsRead
+	c.mu.Unlock()
 	return errors.Join(errs...)
+}
+
+// LogsReadSince reports whether a pass that began after stoppedAt read all of
+// the container's logs. It starts out false after a worker restart.
+func (c *DockerCollector) LogsReadSince(containerID string, stoppedAt time.Time) bool {
+	last, ok := c.lastLogsRead(containerID)
+	return ok && last.After(stoppedAt)
+}
+
+func (c *DockerCollector) lastLogsRead(containerID string) (time.Time, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	last, ok := c.logsRead[containerID]
+	return last, ok
 }
 
 type dockerLogLine struct {

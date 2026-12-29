@@ -160,6 +160,21 @@ type ScheduleMount struct {
 	IsVolume bool
 }
 
+// ManagedContainer is one Midnight-owned container found on the host, in any
+// state. It carries what the cleanup of finished deployments needs to decide
+// whether the container may go.
+type ManagedContainer struct {
+	ContainerID  string
+	DeploymentID string
+	InstanceID   string
+	// WorkloadKind is empty or "service" for application instances.
+	WorkloadKind string
+	// Stopped is true only when the container has no running process and
+	// nothing is starting or removing it.
+	Stopped   bool
+	CreatedAt time.Time
+}
+
 // InstanceStatus reports an adapter's last-observed state for one instance.
 // StreamInstanceStatus implementations MUST emit monotonic transitions; the
 // conformance suite asserts no invalid backward transitions occur.

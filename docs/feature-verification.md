@@ -94,6 +94,15 @@ commit-bound evidence.
   stop/retry so startup repair cannot republish a stopped workload. These
   lifecycle assertions still require their current candidate's executed
   regression and CI results.
+- **Container cleanup.** `TestFinishedContainersFollowsDurableState` checks
+  against PostgreSQL which deployments, one-off runs and deleted resources
+  qualify. `TestContainerCleanupLive` uses a real Docker engine, log collector
+  and database: it removes the containers of a superseded deployment and a
+  deleted service, keeps the running and the active stopped one, finds the
+  final log line in the database, starts the active container again and has a
+  rollback to the cleaned-up deployment accepted. It moves the clock instead of
+  waiting 7 days, does not run the accepted rollback, and does not cover an
+  installed worker.
 - **Per-service CPU and memory limits.** Unit and PostgreSQL tests cover
   bounds, compare-and-swap writes, deployment snapshots, environment and
   preview copies, cron runs, and snapshots created before the fields existed.

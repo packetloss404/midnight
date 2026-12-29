@@ -37,8 +37,10 @@ the reconciler's `ContainerList` filter combine label selection with name
 prefix selection. The `or-net-{prj}-{env}` prefix follows the same logic for
 per-(project, environment) bridge networks.
 
-Stale containers carrying `midnight.managed_by=midnight-agent` and a lower
-`deployment_seq` are reconciled (removed); stale containers without the
+The worker removes stopped containers carrying
+`midnight.managed_by=midnight-agent` once nothing can use them again. The name
+and its sequences play no part in that decision; see
+[container cleanup](container-cleanup.md). Stale containers without the
 managed-by label produce `CONTAINER_NAME_CONFLICT` so operators can investigate.
 
 ## Network labels (forward-looking)

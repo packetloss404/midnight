@@ -179,6 +179,9 @@ func (f *fakeEngine) ContainerRemove(ctx context.Context, id string, force bool)
 	if !ok {
 		return fmt.Errorf("no such container: %s", id)
 	}
+	if !force && c.state == "running" {
+		return fmt.Errorf("cannot remove container %q: container is running", c.name)
+	}
 	delete(f.containersByID, id)
 	delete(f.containers, c.name)
 	return nil
@@ -200,6 +203,7 @@ func (f *fakeEngine) ContainerInspect(ctx context.Context, ref string) (containe
 	resp := container.InspectResponse{
 		ID:           c.id,
 		Name:         "/" + c.name,
+		Created:      c.created.UTC().Format(time.RFC3339Nano),
 		RestartCount: c.restartCount,
 		State: &container.State{
 			Running: c.state == "running", Status: container.ContainerState(c.state),
@@ -253,6 +257,8 @@ func (f *fakeEngine) ContainerList(ctx context.Context, labelFilter map[string]s
 			Labels: c.cfg.Labels,
 			State:  container.ContainerState(c.state),
 			Status: c.state,
+
+			Created: c.created.Unix(),
 		})
 	}
 	return out, nil

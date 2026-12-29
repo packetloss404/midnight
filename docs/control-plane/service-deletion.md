@@ -24,6 +24,10 @@ live is refused. The operator stops it, then deletes it. This is the explicit
 choice between "drain on delete" and "refuse to delete a running service", and
 the API, the console, and the error registry all state it the same way.
 
+The stopped containers stay on the Docker host after the delete. The worker
+removes them later, 7 days after they stopped by default. See
+[container cleanup](../runtime/container-cleanup.md).
+
 ## What counts as still running
 
 The delete is refused with `SERVICE_DELETE_RUNNING` (409) when the service has

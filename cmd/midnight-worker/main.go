@@ -149,6 +149,7 @@ type workerConfig struct {
 	ReclaimInterval    time.Duration
 	PollInterval       time.Duration
 	LeaseTTL           time.Duration
+	ContainerRetention time.Duration
 	UsageReconcile     workerUsageReconcileConfig
 	SkipMigrations     bool
 	AuditCheckpoints   bool
@@ -237,6 +238,7 @@ func parseWorkerConfig(args []string) (workerConfig, error) {
 		ReclaimInterval:    envDuration(defaultWorkerReclaimInterval, "MIDNIGHT_WORKER_RECLAIM_INTERVAL"),
 		PollInterval:       envDuration(defaultWorkerPollInterval, "MIDNIGHT_WORKER_POLL_INTERVAL"),
 		LeaseTTL:           envDuration(defaultWorkerLeaseTTL, "MIDNIGHT_WORKER_LEASE_TTL"),
+		ContainerRetention: deploy.DefaultContainerRetention,
 		UsageReconcile: workerUsageReconcileConfig{
 			Interval:       envDuration(defaultWorkerUsageReconcileInterval, "MIDNIGHT_WORKER_USAGE_RECONCILE_INTERVAL"),
 			Lookback:       envDuration(defaultWorkerUsageReconcileLookback, "MIDNIGHT_WORKER_USAGE_RECONCILE_LOOKBACK"),
@@ -251,6 +253,15 @@ func parseWorkerConfig(args []string) (workerConfig, error) {
 			return workerConfig{}, errors.New("MIDNIGHT_AUDIT_CHECKPOINT_ENABLED must be true or false")
 		}
 		cfg.AuditCheckpoints = value
+	}
+	if raw := strings.TrimSpace(os.Getenv("MIDNIGHT_WORKER_CONTAINER_RETENTION")); raw != "" { // not-a-failure-code
+		// Containers are removed after this time, so a value that cannot be
+		// parsed must not silently become the shorter default.
+		value, err := time.ParseDuration(raw)
+		if err != nil {
+			return workerConfig{}, errors.New("MIDNIGHT_WORKER_CONTAINER_RETENTION must be a duration in hours, minutes or seconds, such as 168h")
+		}
+		cfg.ContainerRetention = value
 	}
 	fs := flag.NewFlagSet("midnight-worker serve", flag.ContinueOnError)
 	fs.BoolVar(&cfg.AuditCheckpoints, "audit-checkpoints", cfg.AuditCheckpoints, "create signed audit checkpoints at UTC midnight and catch up on startup")
@@ -314,6 +325,7 @@ func parseWorkerConfig(args []string) (workerConfig, error) {
 	fs.DurationVar(&cfg.ReclaimInterval, "reclaim-interval", cfg.ReclaimInterval, "expired lease reclaim interval")
 	fs.DurationVar(&cfg.PollInterval, "poll-interval", cfg.PollInterval, "deploy queue poll interval")
 	fs.DurationVar(&cfg.LeaseTTL, "lease-ttl", cfg.LeaseTTL, "deploy job lease duration")
+	fs.DurationVar(&cfg.ContainerRetention, "container-retention", cfg.ContainerRetention, "how long a stopped container of a finished deployment or deleted service stays on the Docker host")
 	fs.DurationVar(&cfg.UsageReconcile.Interval, "usage-reconcile-interval", cfg.UsageReconcile.Interval, "background usage reconciliation interval")
 	fs.DurationVar(&cfg.UsageReconcile.Lookback, "usage-reconcile-lookback", cfg.UsageReconcile.Lookback, "overlapping evidence recovery window")
 	fs.DurationVar(&cfg.UsageReconcile.Timeout, "usage-reconcile-timeout", cfg.UsageReconcile.Timeout, "whole usage reconciliation pass timeout")
@@ -421,6 +433,9 @@ func parseWorkerConfig(args []string) (workerConfig, error) {
 	}
 	if cfg.LeaseTTL <= 0 {
 		return workerConfig{}, errors.New("lease ttl must be positive")
+	}
+	if cfg.ContainerRetention <= 0 {
+		return workerConfig{}, errors.New("container retention must be positive")
 	}
 	if cfg.UsageReconcile.Interval <= 0 || cfg.UsageReconcile.Lookback <= 0 || cfg.UsageReconcile.Timeout <= 0 || cfg.UsageReconcile.StageTimeout <= 0 {
 		return workerConfig{}, errors.New("usage reconciliation durations must be positive")
@@ -672,6 +687,15 @@ func serveWorker(ctx context.Context, cfg workerConfig) error {
 				fmt.Fprintf(os.Stderr, "Docker observability collection failed: %v\n", err)
 			})
 		}()
+		cleanupRuntime, ok := baseExecutor.Runtime.(deploy.ContainerCleanupRuntime)
+		if !ok {
+			return errors.New("Docker runtime does not implement container cleanup")
+		}
+		cleaner := &deploy.ContainerCleaner{
+			Runtime: cleanupRuntime, Store: deploy.NewPostgresContainerCleanupStore(pool),
+			Logs: collector, Retention: cfg.ContainerRetention,
+		}
+		go cleaner.Run(ctx, reportContainerCleanup)
 	}
 	monitorStore := monitors.NewPostgresStore(pool)
 	monitorEvaluator := monitors.Evaluator{
@@ -925,6 +949,18 @@ func serveWorker(ctx context.Context, cfg workerConfig) error {
 				fmt.Fprintf(os.Stderr, "volume backup policy scheduling failed: %v\n", err)
 			}
 		}
+	}
+}
+
+func reportContainerCleanup(result deploy.ContainerCleanupResult, err error) {
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "container cleanup failed: %v\n", err)
+	}
+	if result.Removed > 0 {
+		fmt.Printf("container cleanup removed %d stopped container(s) of finished deployments\n", result.Removed)
+	}
+	for _, item := range result.StillRunning {
+		fmt.Fprintf(os.Stderr, "container %s of finished deployment %s is still running; stop it on the Docker host\n", item.ContainerID, item.DeploymentID)
 	}
 }
 
