@@ -372,6 +372,9 @@ const (
 	// PredeployTimeout records a one-off pre-deploy command stopped after its
 	// bounded execution window elapsed.
 	PredeployTimeout Code = "PREDEPLOY_TIMEOUT"
+	// CronRunStopped records a cron run that ended, or never got to run,
+	// because its deployment was stopped, restarted, removed or replaced.
+	CronRunStopped Code = "CRON_RUN_STOPPED"
 
 	// VariableReferenceUnresolved reports a deploy operation refused to
 	// schedule because at least one `${{...}}` reference in the resolved
@@ -574,6 +577,7 @@ var registered = map[Code]struct{}{
 	DeployCandidateRestartLoop:             {},
 	PredeployFailed:                        {},
 	PredeployTimeout:                       {},
+	CronRunStopped:                         {},
 	VariableReferenceUnresolved:            {},
 	VariableReferenceCycle:                 {},
 	ImageSignatureRequired:                 {},
@@ -748,7 +752,7 @@ var recoveryHints = map[Code]string{
 	VolumeResizeDownUnsupported:            "Volumes can only be resized UP; create a smaller volume and migrate data manually if you need a smaller backing store.",
 	VolumeAttached:                         "Detach the volume from every active deployment before deleting it; redeploy the service without the volume attachment first.",
 	ServiceDeleteRunning:                   "Stop the service's current deployment (or wait for the in-flight one to finish), then delete the service.",
-	ServiceDeleteBlocked:                   "Remove the dependent record named in the problem details - an attached volume, an open pull-request preview, or an unfinished source upload - then retry the delete.",
+	ServiceDeleteBlocked:                   "Clear what the problem details name, then retry the delete: stop or remove the deployment that holds a volume, close the pull-request preview, or let the source upload finish.",
 	DeploySuperseded:                       "Another deployment for the same (service, environment) won the supersede race; this attempt was rolled back cleanly.",
 	DeploySourceRefUnsupported:             "Deploy an immutable digest-pinned image until source-build-registry emits candidate images.",
 	DeployCancelQueueUnavailable:           "Wait for the queue store to be wired, then cancel again so the queued job can be stopped before lease.",
@@ -758,6 +762,7 @@ var recoveryHints = map[Code]string{
 	DeployCandidateRestartLoop:             "The container starts and exits repeatedly; fix the crash shown in the failure reason, then deploy again.",
 	PredeployFailed:                        "Inspect the predeploy container logs, fix the command or image, and create a new deployment.",
 	PredeployTimeout:                       "Make the predeploy command bounded, then create a new deployment.",
+	CronRunStopped:                         "No action is needed. The run is not repeated; restart the service to continue its schedule.",
 	VariableReferenceUnresolved:            "Define the missing variable or correct the `${{...}}` reference in the offending value, then re-deploy.",
 	VariableReferenceCycle:                 "Break the reference cycle reported in the operation event log, then re-deploy.",
 	ImageSignatureRequired:                 "Sign the image with cosign and push the .sig artifact, or set verify_signatures=false in the agent config (not recommended).",
@@ -912,6 +917,7 @@ var orderedCodes = []Code{
 	DeployCandidateRestartLoop,
 	PredeployFailed,
 	PredeployTimeout,
+	CronRunStopped,
 	VariableReferenceUnresolved,
 	VariableReferenceCycle,
 	ImageSignatureRequired,

@@ -68,6 +68,16 @@ package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
   cron run history still work afterwards. Running containers, cron runs waiting
   for a retry and the container of a stopped but active deployment are left
   alone. See [container cleanup](docs/runtime/container-cleanup.md).
+- Stopping or removing a cron service stops its schedule. New runs used to keep
+  starting. A stop now also ends the run in progress and cancels a waiting
+  retry, and it succeeds only once that container has stopped. Restart, which
+  always failed for cron services, continues the schedule without making up for
+  missed runs. Cron services stopped before the upgrade stop running after it.
+  See [cron services](docs/runtime/cron-services.md).
+- A stopped service with a volume can be deleted. The delete was refused
+  because the volume still counted as attached, and `remove` did not release it
+  either. A volume stays held while its container may still run, for example
+  after a failed stop.
 - Containers of a deleted service no longer make every log collection pass
   report an error.
 - Changeset, operation group and GitHub source reads retry transient

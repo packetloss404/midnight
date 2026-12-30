@@ -155,8 +155,10 @@ func (m *Manager) DetachInstance(ctx context.Context, dep DeploymentAttachments,
 	if m == nil || m.Store == nil {
 		return errors.New("volume manager: store is required")
 	}
+	// An applied restore retires the volume the drained instance still holds, so
+	// retired volumes count too.
 	volumes, err := m.Store.List(ctx, ListFilter{
-		ProjectID: dep.ProjectID, ServiceID: dep.ServiceID, EnvironmentID: dep.EnvironmentID,
+		ProjectID: dep.ProjectID, ServiceID: dep.ServiceID, EnvironmentID: dep.EnvironmentID, IncludeSoft: true,
 	})
 	if err != nil {
 		return fmt.Errorf("volume manager: list service volumes for detach: %w", err)

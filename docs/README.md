@@ -26,6 +26,8 @@ separately in `packetloss404/midnight-marketing`.
   [operator readiness](runbooks/operator-readiness.md).
 - [Container cleanup](runtime/container-cleanup.md) for what the worker removes
   from the Docker host, when, and how to change the wait.
+- [Cron services](runtime/cron-services.md) for what stop, restart and remove do
+  to a schedule and to a run in progress.
 - [Custom-domain cutover](runbooks/custom-domain-cutover.md) for moving an
   existing service from its generated hostname to an ownership-verified host.
 - [CLI reference](../cmd/midnight/README.md), [flags](cli/flags.md),

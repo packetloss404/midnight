@@ -62,6 +62,13 @@ type fakeLogEvidence map[string]bool
 
 func (f fakeLogEvidence) LogsReadSince(id string, _ time.Time) bool { return f[id] }
 
+type fakeVolumeLeases []string
+
+func (f *fakeVolumeLeases) DetachDeployment(_ context.Context, deploymentID, instanceID string) error {
+	*f = append(*f, deploymentID+"/"+instanceID)
+	return nil
+}
+
 func TestContainerCleanerRemovesOnlyWhatNothingNeeds(t *testing.T) {
 	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
 	old := now.Add(-30 * 24 * time.Hour)
@@ -99,7 +106,8 @@ func TestContainerCleanerRemovesOnlyWhatNothingNeeds(t *testing.T) {
 	add("unlabelled", retention, "", live, true)
 	host.containers[len(host.containers)-1].DeploymentID = ""
 
-	cleaner := &ContainerCleaner{Runtime: host, Store: store, Logs: logs, Retention: retention, Now: func() time.Time { return now }}
+	leases := &fakeVolumeLeases{}
+	cleaner := &ContainerCleaner{Runtime: host, Store: store, Logs: logs, Volumes: leases, Retention: retention, Now: func() time.Time { return now }}
 	result, err := cleaner.RunOnce(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -116,6 +124,10 @@ func TestContainerCleanerRemovesOnlyWhatNothingNeeds(t *testing.T) {
 	}; !reflect.DeepEqual(store.marks, want) {
 		t.Fatalf("instance marks = %v, want %v", store.marks, want)
 	}
+	// Only application containers mount volumes, and only gone ones let go.
+	if want := []string{"dep-expired/inst-expired", "dep-deleted-service/inst-deleted-service"}; !reflect.DeepEqual([]string(*leases), want) {
+		t.Fatalf("released the volumes of %v, want %v", *leases, want)
+	}
 }
 
 func TestContainerCleanerContinuesAfterAFailedRemoval(t *testing.T) {
@@ -130,8 +142,9 @@ func TestContainerCleanerContinuesAfterAFailedRemoval(t *testing.T) {
 		failRemove: map[string]error{"stuck": errors.New("device busy")},
 	}
 	store := &fakeCleanupStore{finished: map[string]FinishedContainer{"stuck": {}, "fine": {}}}
+	leases := &fakeVolumeLeases{}
 	cleaner := &ContainerCleaner{
-		Runtime: host, Store: store, Logs: fakeLogEvidence{"stuck": true, "fine": true},
+		Runtime: host, Store: store, Logs: fakeLogEvidence{"stuck": true, "fine": true}, Volumes: leases,
 		Retention: time.Hour, Now: func() time.Time { return now },
 	}
 	result, err := cleaner.RunOnce(context.Background())
@@ -146,6 +159,9 @@ func TestContainerCleanerContinuesAfterAFailedRemoval(t *testing.T) {
 			t.Fatal("a container that is still there was recorded as removed")
 		}
 	}
+	if want := []string{"dep-fine/r0"}; !reflect.DeepEqual([]string(*leases), want) {
+		t.Fatalf("released the volumes of %v, want %v", *leases, want)
+	}
 }
 
 func TestContainerCleanerReportsALeftoverRunningContainerOnce(t *testing.T) {
@@ -156,7 +172,7 @@ func TestContainerCleanerReportsALeftoverRunningContainerOnce(t *testing.T) {
 	}}
 	cleaner := &ContainerCleaner{
 		Runtime: host, Store: &fakeCleanupStore{finished: map[string]FinishedContainer{"leftover": {}}},
-		Logs: fakeLogEvidence{}, Retention: time.Hour, Now: func() time.Time { return now },
+		Logs: fakeLogEvidence{}, Volumes: &fakeVolumeLeases{}, Retention: time.Hour, Now: func() time.Time { return now },
 	}
 	reports := 0
 	for i := 0; i < 5; i++ {
@@ -181,7 +197,7 @@ func TestContainerCleanerReportsALeftoverRunningContainerOnce(t *testing.T) {
 }
 
 func TestContainerCleanerRequiresARetention(t *testing.T) {
-	cleaner := &ContainerCleaner{Runtime: &fakeCleanupHost{}, Store: &fakeCleanupStore{}, Logs: fakeLogEvidence{}}
+	cleaner := &ContainerCleaner{Runtime: &fakeCleanupHost{}, Store: &fakeCleanupStore{}, Logs: fakeLogEvidence{}, Volumes: &fakeVolumeLeases{}}
 	if _, err := cleaner.RunOnce(context.Background()); err == nil {
 		t.Fatal("a cleaner without a retention ran")
 	}

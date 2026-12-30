@@ -372,6 +372,35 @@ func (s *MemoryStore) MarkAttachmentDetached(ctx context.Context, attachmentID s
 	return nil
 }
 
+// DetachDeployment implements Store.
+func (s *MemoryStore) DetachDeployment(ctx context.Context, deploymentID, instanceID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if strings.TrimSpace(deploymentID) == "" {
+		return fmt.Errorf("%w: deployment_id is required", ErrVolumeInvalid)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	for id, a := range s.attachments {
+		if a.DeploymentID != deploymentID || (instanceID != "" && a.InstanceID != instanceID) ||
+			(a.Status != AttachmentPending && a.Status != AttachmentActive) {
+			continue
+		}
+		a.Status = AttachmentDetached
+		a.DetachedAt = now
+		s.attachments[id] = a
+		// A volume has at most one writer, so none is left now.
+		if v := s.volumes[a.VolumeID]; v.Status == StatusAttached {
+			v.Status = StatusReady
+			v.UpdatedAt = now
+			s.volumes[a.VolumeID] = v
+		}
+	}
+	return nil
+}
+
 // ListAttachments implements Store.
 func (s *MemoryStore) ListAttachments(ctx context.Context, volumeID string) ([]Attachment, error) {
 	if err := ctx.Err(); err != nil {

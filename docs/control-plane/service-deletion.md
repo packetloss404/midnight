@@ -46,15 +46,32 @@ This is why "stop, then delete" terminates: `active` can only ever transition to
 `superseded`, so waiting for the deployment to leave `active` would make a
 successfully deployed service undeletable forever.
 
+A cron service has no container between runs. Stopping it ends the run in
+progress and its schedule; see [cron services](../runtime/cron-services.md).
+
 The delete is refused with `SERVICE_DELETE_BLOCKED` (409) when another surface
 still holds part of the service:
 
-- a volume with a `pending` or `active` attachment,
+- a volume with a `pending` or `active` attachment whose container is not
+  confirmed stopped,
 - an open pull-request preview (`closed_at IS NULL`),
 - an unfinished source upload reservation (unpublished, lease not expired).
 
 The last two are also the only two `ON DELETE RESTRICT` foreign keys into
 `services`, so refusing them keeps the API contract and the schema agreeing.
+
+A stopped deployment keeps its volume attachment, because a restart starts the
+same container with the same volume. That attachment does not block the delete:
+after it there is nothing left to restart. "Confirmed stopped" takes both the
+deployment and the instance named in the attachment, each with desired and
+observed state `stopped` or `removed`. One of them is not enough. A promotion
+marks the replaced deployment stopped before its container is, and a failed
+deploy marks its instances removed even when it could not remove them.
+
+So the delete stays blocked after a stop or restart that failed, and while a
+replaced container still runs. `remove` on the deployment that holds the volume
+removes its container and releases the volume. If `remove` fails too, nothing
+is released.
 
 ## What the delete removes
 

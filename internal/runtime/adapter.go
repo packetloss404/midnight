@@ -146,6 +146,19 @@ type OneOffResult struct {
 	TimedOut      bool
 }
 
+// OneOffStop is the evidence that one attempt of a one-off workload no longer
+// runs.
+type OneOffStop struct {
+	// ContainerName and ContainerID are empty when the attempt never got as far
+	// as creating a container.
+	ContainerName string
+	ContainerID   string
+	// ExitCode is nil when the container never ran or is gone.
+	ExitCode *int
+	// Interrupted is false when the workload had ended before the stop.
+	Interrupted bool
+}
+
 // ScheduleMount is one host-side mount the adapter applies when creating
 // the container. Source is the runtime-specific resource name (e.g. the
 // Docker volume name); Target is the container path. The volume Manager

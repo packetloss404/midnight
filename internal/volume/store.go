@@ -113,6 +113,12 @@ type Store interface {
 	// MarkAttachmentDetached transitions an attachment row to the
 	// detached state with the supplied timestamp.
 	MarkAttachmentDetached(ctx context.Context, attachmentID string, at time.Time) error
+	// DetachDeployment detaches every pending or active attachment of one
+	// instance, or of all instances of the deployment when instanceID is empty.
+	// It covers volumes in any status, because a restore or delete can retire a
+	// volume that a container still holds. The caller must know that the
+	// containers no longer run and will not be started again.
+	DetachDeployment(ctx context.Context, deploymentID, instanceID string) error
 	// ListAttachments returns every attachment for the supplied volume,
 	// ordered by sequence asc so the supersede arbitration is stable.
 	ListAttachments(ctx context.Context, volumeID string) ([]Attachment, error)

@@ -25,6 +25,7 @@ import (
 	"github.com/midnight/midnight/internal/runtime/docker"
 	"github.com/midnight/midnight/internal/serviceconfig"
 	"github.com/midnight/midnight/internal/varrefs"
+	midnightvolume "github.com/midnight/midnight/internal/volume"
 	"github.com/midnight/midnight/migrations"
 )
 
@@ -235,7 +236,7 @@ func TestContainerCleanupLive(t *testing.T) {
 	now := time.Now().UTC()
 	cleaner := &deploy.ContainerCleaner{
 		Runtime: adapter, Store: deploy.NewPostgresContainerCleanupStore(pool), Logs: collector,
-		Retention: deploy.DefaultContainerRetention, Now: func() time.Time { return now },
+		Volumes: midnightvolume.NewPostgresStore(pool), Retention: deploy.DefaultContainerRetention, Now: func() time.Time { return now },
 	}
 	clean := func(want int) {
 		t.Helper()

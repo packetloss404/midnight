@@ -94,6 +94,14 @@ commit-bound evidence.
   stop/retry so startup repair cannot republish a stopped workload. These
   lifecycle assertions still require their current candidate's executed
   regression and CI results.
+- **Stop, restart and remove for cron services and volumes.** PostgreSQL tests
+  in `internal/deploy/runtime_actions_integration_test.go` run the action
+  executor, the cron executor and the stores against a fake container host.
+  They cover a stopped schedule, a restart without missed runs, a run in
+  progress, a canceled retry, the hold on a volume, and deleting a service with
+  a volume. Each includes a container that could not be stopped or removed.
+  `TestStopOneOffAgainstDocker` stops a real cron container. None of this has
+  been checked on an installed host.
 - **Container cleanup.** `TestFinishedContainersFollowsDurableState` checks
   against PostgreSQL which deployments, one-off runs and deleted resources
   qualify. `TestContainerCleanupLive` uses a real Docker engine, log collector

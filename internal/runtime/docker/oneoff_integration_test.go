@@ -109,3 +109,79 @@ func realOneOffTestAdapter(t *testing.T, engine EngineClient) *Adapter {
 		now: func() time.Time { return time.Now().UTC() },
 	}
 }
+
+func TestStopOneOffAgainstDocker(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	engine, err := NewEngineClient("")
+	if err != nil {
+		t.Skipf("Docker unavailable: %v", err)
+	}
+	t.Cleanup(func() { _ = engine.Close() })
+	if err := engine.Ping(ctx); err != nil {
+		t.Skipf("Docker unavailable: %v", err)
+	}
+	adapter := realOneOffTestAdapter(t, engine)
+	const image = "alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc"
+	adapter.SetSignatureVerifier(StaticSignatureVerifier{Signed: map[string]struct{}{image: {}}})
+	token := time.Now().UTC().Format("20060102150405.000000000")
+	sum := sha256.Sum256([]byte("stop" + token))
+	projectID, environmentID := "prj-stop-"+token, "env-stop-"+token
+	request := runtime.OneOffRequest{
+		WorkloadKind: WorkloadKindCron,
+		ScheduleRequest: runtime.ScheduleRequest{
+			DeploymentID: "dep-stop-" + token, InstanceID: "run-stop-" + token,
+			ProjectID: projectID, EnvironmentID: environmentID, ServiceID: "svc-stop", Image: image,
+		},
+		Command:    "trap 'exit 7' TERM; while :; do sleep 0.1; done",
+		SpecSHA256: hex.EncodeToString(sum[:]),
+		Timeout:    50 * time.Second,
+		Deadline:   time.Now().UTC().Add(50 * time.Second),
+	}
+	name := oneOffContainerName(request)
+	t.Cleanup(func() {
+		_ = engine.ContainerRemove(context.Background(), name, true)
+		network := midnightnetwork.ProjectNetwork{ProjectID: projectID, EnvironmentID: environmentID}.Name()
+		networks, _ := engine.NetworkList(context.Background(), map[string]string{
+			midnightnetwork.LabelManagedBy: midnightnetwork.LabelManagedByV,
+		})
+		for _, item := range networks {
+			if item.Name == network {
+				_ = engine.NetworkRemove(context.Background(), item.ID)
+			}
+		}
+	})
+	observed, loseObserver := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = adapter.RunOneOff(observed, request)
+	}()
+	for {
+		inspect, err := engine.ContainerInspect(ctx, name)
+		if err == nil && inspect.State != nil && inspect.State.Running {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("the container never ran: %v", err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	// Give the shell time to install its trap.
+	time.Sleep(500 * time.Millisecond)
+	loseObserver()
+	<-done
+	inspect, err := engine.ContainerInspect(ctx, name)
+	if err != nil || inspect.State == nil || !inspect.State.Running {
+		t.Fatalf("losing the observer ended the container: %+v, %v", inspect.State, err)
+	}
+
+	stop, err := adapter.StopOneOff(ctx, request, 10*time.Second)
+	if err != nil || !stop.Interrupted || stop.ExitCode == nil || *stop.ExitCode != 7 {
+		t.Fatalf("stop = %+v, %v; want an interrupted run with exit code 7", stop, err)
+	}
+	inspect, err = engine.ContainerInspect(ctx, name)
+	if err != nil || inspect.State == nil || inspect.State.Running {
+		t.Fatalf("container after the stop: %+v, %v", inspect.State, err)
+	}
+}

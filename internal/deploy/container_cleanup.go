@@ -65,6 +65,7 @@ type ContainerCleaner struct {
 	Runtime   ContainerCleanupRuntime
 	Store     ContainerCleanupStore
 	Logs      ContainerLogEvidence
+	Volumes   VolumeLeaseReleaser
 	Retention time.Duration
 	Now       func() time.Time
 
@@ -102,7 +103,7 @@ func (c *ContainerCleaner) Run(ctx context.Context, report func(ContainerCleanup
 // others from being removed; the next pass tries it again.
 func (c *ContainerCleaner) RunOnce(ctx context.Context) (ContainerCleanupResult, error) {
 	var result ContainerCleanupResult
-	if c == nil || c.Runtime == nil || c.Store == nil || c.Logs == nil || c.Retention <= 0 {
+	if c == nil || c.Runtime == nil || c.Store == nil || c.Logs == nil || c.Volumes == nil || c.Retention <= 0 {
 		return result, errors.New("container cleanup is not configured")
 	}
 	now := time.Now().UTC()
@@ -186,7 +187,12 @@ func (c *ContainerCleaner) remove(
 		return false, err
 	}
 	if isInstance {
-		return true, c.Store.MarkInstanceRemoved(ctx, item.DeploymentID, item.InstanceID, "removed")
+		// The deploy that replaced this one normally released the volumes. A
+		// lease that was left behind would keep them blocked for good.
+		return true, errors.Join(
+			c.Volumes.DetachDeployment(ctx, item.DeploymentID, item.InstanceID),
+			c.Store.MarkInstanceRemoved(ctx, item.DeploymentID, item.InstanceID, "removed"),
+		)
 	}
 	return true, nil
 }

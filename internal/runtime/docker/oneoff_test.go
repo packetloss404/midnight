@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -219,5 +220,64 @@ func exitFakePredeploy(engine *fakeEngine, exitCode int, finishedAt time.Time) {
 			item.finishedAt = finishedAt.Format(time.RFC3339Nano)
 			return
 		}
+	}
+}
+
+func TestStopOneOffReportsOnlyAConfirmedStop(t *testing.T) {
+	ctx := context.Background()
+	adapter, engine := newTestAdapter(t)
+	request := oneOffFixture(time.Minute)
+	request.WorkloadKind = WorkloadKindCron
+	adapter.SetSignatureVerifier(StaticSignatureVerifier{
+		Signed: map[string]struct{}{request.ScheduleRequest.Image: {}},
+	})
+	// The worker keeps only the identity of a run, not its command or secrets.
+	identity := runtime.OneOffRequest{
+		WorkloadKind: request.WorkloadKind, SpecSHA256: request.SpecSHA256,
+		ScheduleRequest: runtime.ScheduleRequest{
+			DeploymentID: request.ScheduleRequest.DeploymentID, InstanceID: request.ScheduleRequest.InstanceID,
+			Image: request.ScheduleRequest.Image,
+		},
+	}
+	if stop, err := adapter.StopOneOff(ctx, identity, time.Second); err != nil || stop != (runtime.OneOffStop{}) {
+		t.Fatalf("stop without a container = %+v, %v", stop, err)
+	}
+
+	observed, loseObserver := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = adapter.RunOneOff(observed, request)
+	}()
+	waitForFakeStarts(engine, 1)
+	loseObserver()
+	<-done
+
+	set := func(failStop error, ignoreStop bool) {
+		engine.mu.Lock()
+		defer engine.mu.Unlock()
+		engine.failStop, engine.ignoreStop = failStop, ignoreStop
+	}
+	set(errors.New("daemon is unreachable"), false)
+	if _, err := adapter.StopOneOff(ctx, identity, time.Second); err == nil {
+		t.Fatal("a failed stop was reported as success")
+	}
+	set(nil, true)
+	if _, err := adapter.StopOneOff(ctx, identity, time.Second); err == nil {
+		t.Fatal("a container that still runs was reported as stopped")
+	}
+	set(nil, false)
+	stop, err := adapter.StopOneOff(ctx, identity, time.Second)
+	if err != nil || !stop.Interrupted || stop.ExitCode == nil || *stop.ExitCode != 137 || stop.ContainerID == "" {
+		t.Fatalf("stop of a running container = %+v, %v", stop, err)
+	}
+	again, err := adapter.StopOneOff(ctx, identity, time.Second)
+	if err != nil || again.Interrupted || again.ExitCode == nil || again.ContainerID != stop.ContainerID {
+		t.Fatalf("stop of an ended container = %+v, %v", again, err)
+	}
+	foreign := identity
+	foreign.ScheduleRequest.DeploymentID = "dep-other"
+	if _, err := adapter.StopOneOff(ctx, foreign, time.Second); err == nil {
+		t.Fatal("the container of another deployment was accepted")
 	}
 }

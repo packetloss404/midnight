@@ -101,3 +101,82 @@ func TestPostgresVolumeMountAndSingleWriterLifecycle(t *testing.T) {
 		t.Fatalf("attachments = %+v, want first detached and second active", attachments)
 	}
 }
+
+func TestPostgresVolumeDetachDeployment(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	ctx := context.Background()
+	_, dsn := startPostgres(t, ctx)
+	pool := newPool(t, ctx, dsn)
+	runMigrations(t, ctx, pool)
+	project, service, environment := seedDeploymentScope(t, ctx, pool)
+	store := volume.NewPostgresStore(pool)
+	attach := func(name, deploymentID string, activate bool) string {
+		t.Helper()
+		created, err := store.Create(ctx, volume.VolumeCreateInput{
+			ProjectID: project, ServiceID: service, EnvironmentID: environment,
+			Name: name, SizeBytes: 1024, MountPath: "/" + name,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		attachment, err := store.RecordAttachment(ctx, volume.Attachment{
+			VolumeID: created.ID, DeploymentID: deploymentID, InstanceID: "r0",
+			ProjectID: project, ServiceID: service, EnvironmentID: environment,
+			MountPath: "/" + name, Status: volume.AttachmentPending,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if activate {
+			if err := store.ActivateAttachment(ctx, attachment.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return created.ID
+	}
+	active, pending := attach("active", "dep_one", true), attach("pending", "dep_one", false)
+	retired, other := attach("retired", "dep_one", true), attach("other", "dep_two", true)
+	if _, err := pool.Exec(ctx, `UPDATE volumes SET status='restore_retained' WHERE id=$1`, retired); err != nil {
+		t.Fatal(err)
+	}
+	expect := func(when string, want map[string]string) {
+		t.Helper()
+		for id, state := range want {
+			var got string
+			if err := pool.QueryRow(ctx, `SELECT v.name||' '||v.status||' '||a.status FROM volumes v
+				JOIN volume_attachments a ON a.volume_id=v.id WHERE v.id=$1`, id).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			if got != state {
+				t.Fatalf("%s: %q, want %q", when, got, state)
+			}
+		}
+	}
+	held := map[string]string{
+		active: "active attached active", pending: "pending provisioning pending",
+		retired: "retired restore_retained active", other: "other attached active",
+	}
+	expect("before", held)
+	if err := store.DetachDeployment(ctx, "", ""); !errors.Is(err, volume.ErrVolumeInvalid) {
+		t.Fatalf("detach without a deployment: %v, want ErrVolumeInvalid", err)
+	}
+	if err := store.DetachDeployment(ctx, "dep_one", "r1"); err != nil {
+		t.Fatal(err)
+	}
+	expect("another instance", held)
+	for _, when := range []string{"every instance", "a repeated detach"} {
+		if err := store.DetachDeployment(ctx, "dep_one", ""); err != nil {
+			t.Fatal(err)
+		}
+		expect(when, map[string]string{
+			active: "active ready detached", pending: "pending provisioning detached",
+			retired: "retired restore_retained detached", other: "other attached active",
+		})
+	}
+	if err := store.DetachDeployment(ctx, "dep_two", "r0"); err != nil {
+		t.Fatal(err)
+	}
+	expect("one instance", map[string]string{other: "other ready detached"})
+}

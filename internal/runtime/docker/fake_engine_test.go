@@ -29,6 +29,7 @@ type fakeEngine struct {
 	failCreate     error
 	failStart      error
 	failStop       error
+	ignoreStop     bool // the stop call succeeds and the container keeps running
 	failRemove     error
 	failInspect    error
 	failList       error
@@ -160,6 +161,9 @@ func (f *fakeEngine) ContainerStop(ctx context.Context, id string, grace time.Du
 	c, ok := f.containersByID[id]
 	if !ok {
 		return fmt.Errorf("no such container: %s", id)
+	}
+	if f.ignoreStop {
+		return nil
 	}
 	c.state = "exited"
 	c.exitCode = 137

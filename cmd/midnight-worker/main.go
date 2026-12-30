@@ -631,6 +631,7 @@ func serveWorker(ctx context.Context, cfg workerConfig) error {
 			return fmt.Errorf("reconcile durable deployment instances: %w", err)
 		}
 	}
+	volumeStore := midnightvolume.NewPostgresStore(pool)
 	templateRuns := templatepkg.NewPostgresRunStore(pool)
 	baseExecutor.TemplateRuns = templateRuns
 	if templateRuntime, ok := baseExecutor.Runtime.(deploy.TemplateVerificationRuntime); ok {
@@ -638,6 +639,8 @@ func serveWorker(ctx context.Context, cfg workerConfig) error {
 	} else if cfg.RuntimeBackend == "docker" {
 		return errors.New("Docker runtime does not implement official template verification")
 	}
+	// Stays nil without a runtime for cron services.
+	var actionCron deploy.RuntimeActionCron
 	if predeployRuntime, ok := baseExecutor.Runtime.(deploy.PredeployRunner); ok {
 		baseExecutor.Predeploy = &deploy.PredeployExecutor{
 			Store:  deploy.NewPostgresPredeployStore(pool),
@@ -649,6 +652,7 @@ func serveWorker(ctx context.Context, cfg workerConfig) error {
 			Variables: baseExecutor.Variables,
 		}
 		baseExecutor.Cron = cronExecutor.Store
+		actionCron = cronExecutor
 		// Cron execution is intentionally independent of the deploy queue:
 		// cursor/occurrence rows are the durable work source after activation.
 		// A restart simply observes any retained deterministic one-off.
@@ -693,7 +697,7 @@ func serveWorker(ctx context.Context, cfg workerConfig) error {
 		}
 		cleaner := &deploy.ContainerCleaner{
 			Runtime: cleanupRuntime, Store: deploy.NewPostgresContainerCleanupStore(pool),
-			Logs: collector, Retention: cfg.ContainerRetention,
+			Logs: collector, Volumes: volumeStore, Retention: cfg.ContainerRetention,
 		}
 		go cleaner.Run(ctx, reportContainerCleanup)
 	}
@@ -706,7 +710,6 @@ func serveWorker(ctx context.Context, cfg workerConfig) error {
 		Store: monitorStore, Secrets: monitors.VaultSecretResolver{Vault: variableVault},
 		WorkerID: cfg.WorkerID + "-monitor-delivery",
 	}
-	volumeStore := midnightvolume.NewPostgresStore(pool)
 	volumeRecoveryWorker, err := buildVolumeBackupWorker(ctx, cfg, pool, volumeStore)
 	if err != nil {
 		return err
@@ -755,6 +758,8 @@ func serveWorker(ctx context.Context, cfg workerConfig) error {
 		Store:         api.NewPostgresDeploymentActionStore(pool),
 		Runtime:       controlRuntime,
 		Instances:     baseExecutor.Instances,
+		Cron:          actionCron,
+		Volumes:       volumeStore,
 		Operations:    workerOperationUpdater{store: operationStore},
 		Cancels:       workerOperationUpdater{store: operationStore},
 		StopGrace:     defaultDeployDrainGrace,

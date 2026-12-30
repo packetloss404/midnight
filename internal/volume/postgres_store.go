@@ -567,6 +567,33 @@ func (s *PostgresStore) MarkAttachmentDetached(ctx context.Context, attachmentID
 	})
 }
 
+// DetachDeployment implements Store.
+func (s *PostgresStore) DetachDeployment(ctx context.Context, deploymentID, instanceID string) error {
+	if strings.TrimSpace(deploymentID) == "" {
+		return fmt.Errorf("%w: deployment_id is required", ErrVolumeInvalid)
+	}
+	// A volume has at most one pending or active attachment, so an attached
+	// volume whose writer goes is ready again. Any other status is kept.
+	if _, err := s.Pool.Exec(ctx, `
+		WITH released AS (
+			UPDATE volume_attachments
+			   SET status='detached',detached_at=$3
+			 WHERE deployment_id=$1 AND ($2='' OR instance_id=$2)
+			   AND status IN ('pending','active')
+			RETURNING volume_id
+		)
+		UPDATE volumes v
+		   SET status=CASE WHEN v.status='attached' THEN 'ready' ELSE v.status END,
+		       updated_at=$3,resource_version=v.resource_version+1
+		  FROM released
+		 WHERE v.id=released.volume_id`,
+		deploymentID, instanceID, s.now(),
+	); err != nil {
+		return fmt.Errorf("detach volumes of deployment %s: %w", deploymentID, err)
+	}
+	return nil
+}
+
 // ListAttachments implements Store.
 func (s *PostgresStore) ListAttachments(ctx context.Context, volumeID string) ([]Attachment, error) {
 	if err := ctx.Err(); err != nil {

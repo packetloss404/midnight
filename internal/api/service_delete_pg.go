@@ -215,20 +215,36 @@ func refuseServiceDeleteWithBlockingDependents(
 	serviceID string,
 	now time.Time,
 ) error {
+	// A stopped deployment keeps its volume lease for a restart. After the
+	// delete there is no restart, so the lease does not block once the container
+	// is confirmed stopped. That takes both rows: a promotion marks the replaced
+	// deployment stopped without looking at its container, and a failed deploy
+	// marks its instances removed even when their cleanup failed.
 	var attached int
 	if err := tx.QueryRow(ctx, `
 		SELECT COUNT(*)
 		FROM volume_attachments a
 		JOIN volumes v ON v.id = a.volume_id
 		WHERE v.service_id=$1
-		  AND a.status IN ('pending', 'active')`,
+		  AND a.status IN ('pending', 'active')
+		  AND NOT EXISTS (
+		      SELECT 1
+		      FROM deployments d
+		      JOIN deployment_instances i ON i.deployment_id = d.id
+		      WHERE d.id = a.deployment_id
+		        AND i.instance_id = a.instance_id
+		        AND d.runtime_desired_state IN ('stopped', 'removed')
+		        AND d.runtime_observed_state IN ('stopped', 'removed')
+		        AND i.desired_state IN ('stopped', 'removed')
+		        AND i.observed_state IN ('stopped', 'removed')
+		  )`,
 		serviceID,
 	).Scan(&attached); err != nil {
 		return fmt.Errorf("service delete volume attachment lookup: %w", err)
 	}
 	if attached > 0 {
 		return fmt.Errorf(
-			"%w: %d volume attachment(s) are still pending or active; redeploy without the volume or stop the deployment first",
+			"%w: %d volume(s) are attached to a container that is not confirmed stopped; stop the active deployment first, or remove the deployment whose container could not be stopped",
 			ErrServiceDeleteBlocked,
 			attached,
 		)

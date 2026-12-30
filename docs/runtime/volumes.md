@@ -11,3 +11,24 @@ Volume planning order:
 - Skip all volume steps when the backend does not report volume support.
 
 Volume mounts require a non-empty volume ID, an absolute target path, and unique target paths within one container spec.
+
+## Which deployment holds a volume
+
+The sections above describe the agent planner. The worker records who may write
+to a volume in `volume_attachments`. A volume has one writer at a time: while an
+attachment is `pending` or `active`, no other deployment can take the volume.
+
+| Event | Attachment |
+| --- | --- |
+| Deploy | The new deployment takes the volume after the old container has stopped |
+| `stop` | Kept, because `restart` starts the same container with the same volume |
+| `restart` | Kept |
+| `remove` | Released once every container of the deployment is removed |
+| Service delete | Released. A stopped service can be [deleted](../control-plane/service-deletion.md) without `remove` |
+| [Container cleanup](container-cleanup.md) | Released with the container, if a deploy left it behind |
+
+A failed action releases nothing. When a container could not be stopped or
+removed, it may still write to the volume.
+
+A stopped deployment keeps its volume, so the volume cannot be deleted on its
+own until that deployment is removed.

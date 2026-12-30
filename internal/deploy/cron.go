@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -270,6 +271,9 @@ type CronExecutor struct {
 	Runner    PredeployRunner
 	Variables VariableResolver
 	Now       func() time.Time
+
+	mu         sync.Mutex
+	executions map[string]*cronExecution
 }
 
 func (e *CronExecutor) now() time.Time {
@@ -311,6 +315,10 @@ func (s *PostgresCronStore) enabled(ctx context.Context) ([]cronCursor, error) {
 func (s *PostgresCronStore) advance(ctx context.Context, cursor cronCursor, now time.Time) (*CronOccurrence, error) {
 	var out *CronOccurrence
 	err := s.Pool.WithTx(ctx, func(tx *pg.Tx) error {
+		// Before the cursor, because a promotion locks in this order too.
+		if gate, err := lockCronGate(ctx, tx, cursor.DeploymentID); err != nil || gate != cronGateOpen {
+			return err
+		}
 		var c cronCursor
 		var timeout, delay int64
 		err := tx.QueryRow(ctx, `SELECT deployment_id,project_id,service_id,environment_id,snapshot_sha256,image_ref,schedule,timeout_seconds,max_attempts,retry_delay_seconds,last_evaluated_at FROM cron_schedule_cursors WHERE deployment_id=$1 AND enabled FOR UPDATE`, cursor.DeploymentID).Scan(&c.DeploymentID, &c.ProjectID, &c.ServiceID, &c.EnvironmentID, &c.SnapshotSHA256, &c.Image, &c.Schedule, &timeout, &c.MaxAttempts, &delay, &c.LastEvaluated)
@@ -377,7 +385,9 @@ func cronDueWindowsWithRecovery(c cronCursor, now time.Time) ([]time.Time, bool,
 }
 
 func (s *PostgresCronStore) readyRetries(ctx context.Context, now time.Time) ([]CronOccurrence, error) {
-	rows, err := s.Pool.Query(ctx, cronRunSelect+` WHERE state='running' OR (state='retry_wait' AND retry_at <= $1) ORDER BY retry_at NULLS FIRST, due_at`, now)
+	// A run is still 'pending' here when it could not be claimed right after it
+	// was created. Nothing else picks it up, and it blocks every later one.
+	rows, err := s.Pool.Query(ctx, cronRunSelect+` WHERE state IN ('pending','running') OR (state='retry_wait' AND retry_at <= $1) ORDER BY retry_at NULLS FIRST, due_at`, now)
 	if err != nil {
 		return nil, err
 	}
@@ -393,8 +403,22 @@ func (s *PostgresCronStore) readyRetries(ctx context.Context, now time.Time) ([]
 	return out, rows.Err()
 }
 
-func (e *CronExecutor) execute(ctx context.Context, seed CronOccurrence) error {
-	run, err := e.Store.claim(ctx, seed.ID, e.now())
+func (e *CronExecutor) execute(parent context.Context, seed CronOccurrence) error {
+	ctx, end, started := e.begin(parent, seed.ID)
+	if !started {
+		return nil
+	}
+	defer end()
+	err := e.attempt(ctx, seed)
+	if ctx.Err() != nil && parent.Err() == nil {
+		// A runtime action took the run over and records its result.
+		return nil
+	}
+	return err
+}
+
+func (e *CronExecutor) attempt(ctx context.Context, seed CronOccurrence) error {
+	run, err := e.Store.claim(ctx, seed, e.now())
 	if err != nil {
 		return err
 	}
@@ -449,20 +473,29 @@ func (e *CronExecutor) execute(ctx context.Context, seed CronOccurrence) error {
 	if err != nil {
 		return err
 	}
-	code, msg := failurecodes.Code(""), ""
-	if result.TimedOut {
-		code = failurecodes.PredeployTimeout
-		msg = "cron occurrence exceeded its timeout"
-	} else if result.ExitCode != 0 {
-		code = failurecodes.PredeployFailed
-		msg = fmt.Sprintf("cron occurrence exited with status %d", result.ExitCode)
-	}
+	code, msg := cronResultFailure(result)
 	return e.Store.finish(ctx, *run, result, code, msg, e.now())
 }
 
-func (s *PostgresCronStore) claim(ctx context.Context, id string, now time.Time) (*CronOccurrence, error) {
+func cronResultFailure(result runtime.OneOffResult) (failurecodes.Code, string) {
+	switch {
+	case result.TimedOut:
+		return failurecodes.PredeployTimeout, "cron occurrence exceeded its timeout"
+	case result.ExitCode != 0:
+		return failurecodes.PredeployFailed, fmt.Sprintf("cron occurrence exited with status %d", result.ExitCode)
+	default:
+		return "", ""
+	}
+}
+
+func (s *PostgresCronStore) claim(ctx context.Context, seed CronOccurrence, now time.Time) (*CronOccurrence, error) {
+	id := seed.ID
 	var out *CronOccurrence
 	err := s.Pool.WithTx(ctx, func(tx *pg.Tx) error {
+		gate, err := lockCronGate(ctx, tx, seed.DeploymentID)
+		if err != nil || gate == cronGateHeld {
+			return err
+		}
 		run, err := scanCronOccurrence(tx.QueryRow(ctx, cronRunSelect+` WHERE id=$1 FOR UPDATE`, id))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -477,6 +510,9 @@ func (s *PostgresCronStore) claim(ctx context.Context, id string, now time.Time)
 			return nil
 		}
 		if run.State != CronRunRunning {
+			if gate == cronGateClosed {
+				return cancelCronRun(ctx, tx, id, runtime.OneOffStop{}, now)
+			}
 			if _, err = tx.Exec(ctx, `UPDATE cron_occurrence_runs SET state='running',attempt=attempt+1,attempt_started_at=$2,retry_at=NULL,updated_at=$2,resource_version=resource_version+1 WHERE id=$1`, id, now); err != nil {
 				return err
 			}

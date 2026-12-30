@@ -221,3 +221,45 @@ func TestMemoryStoreListFiltersSoftDeleted(t *testing.T) {
 		t.Fatalf("List (IncludeSoft) = %d, want 1", len(all))
 	}
 }
+
+func TestMemoryStoreDetachDeploymentReleasesOnlyItsOwnVolumes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := newTestStore(t)
+	attach := func(name, deploymentID string) Volume {
+		t.Helper()
+		v, err := s.Create(ctx, VolumeCreateInput{ProjectID: "p", EnvironmentID: "e", ServiceID: name, Name: "d", MountPath: "/data"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, err := s.RecordAttachment(ctx, Attachment{VolumeID: v.ID, DeploymentID: deploymentID, InstanceID: "r0", ServiceID: name, EnvironmentID: "e", MountPath: "/data", Status: AttachmentPending})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ActivateAttachment(ctx, a.ID); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	own, other := attach("own", "dep_1"), attach("other", "dep_2")
+	expect := func(when string, v Volume, status Status, lease AttachmentStatus) {
+		t.Helper()
+		got, _ := s.Get(ctx, v.ID)
+		leases, _ := s.ListAttachments(ctx, v.ID)
+		if got.Status != status || len(leases) != 1 || leases[0].Status != lease {
+			t.Fatalf("%s: volume %s with %+v, want %s with %s", when, got.Status, leases, status, lease)
+		}
+	}
+	if err := s.DetachDeployment(ctx, " ", ""); !errors.Is(err, ErrVolumeInvalid) {
+		t.Fatalf("detach without a deployment: %v, want ErrVolumeInvalid", err)
+	}
+	if err := s.DetachDeployment(ctx, "dep_1", "r1"); err != nil {
+		t.Fatal(err)
+	}
+	expect("another instance", own, StatusAttached, AttachmentActive)
+	if err := s.DetachDeployment(ctx, "dep_1", ""); err != nil {
+		t.Fatal(err)
+	}
+	expect("every instance", own, StatusReady, AttachmentDetached)
+	expect("another deployment", other, StatusAttached, AttachmentActive)
+}

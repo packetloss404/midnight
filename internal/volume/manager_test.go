@@ -375,3 +375,39 @@ func TestManagerReconcileObservedRepairsRestartTruth(t *testing.T) {
 		t.Fatalf("attachments = %+v, want observed live active", attachments)
 	}
 }
+
+// An applied restore retires the volume that the replaced instance still
+// holds. Draining that instance must release it.
+func TestManagerDetachInstanceReleasesARetiredVolume(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	mgr, store, _ := newManagerHarness(t)
+	vol, err := store.Create(ctx, VolumeCreateInput{
+		ProjectID: "p", EnvironmentID: "e", ServiceID: "s", Name: "data", MountPath: "/data",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dep := DeploymentAttachments{
+		DeploymentID: "dep_1", InstanceID: "inst_1", ProjectID: "p", ServiceID: "s", EnvironmentID: "e", Replicas: 1,
+	}
+	if _, err := mgr.PrepareServiceDeployment(ctx, dep); err != nil {
+		t.Fatal(err)
+	}
+	store.mu.Lock()
+	retired := store.volumes[vol.ID]
+	retired.Status = StatusRestoreRetained
+	store.volumes[vol.ID] = retired
+	store.mu.Unlock()
+
+	if err := mgr.DetachInstance(ctx, dep, "dep_1", "inst_1"); err != nil {
+		t.Fatal(err)
+	}
+	attachments, _ := store.ListAttachments(ctx, vol.ID)
+	if len(attachments) != 1 || attachments[0].Status != AttachmentDetached {
+		t.Fatalf("attachments = %+v, want one detached", attachments)
+	}
+	if got, _ := store.Get(ctx, vol.ID); got.Status != StatusRestoreRetained {
+		t.Fatalf("volume = %s, want it to stay retired", got.Status)
+	}
+}

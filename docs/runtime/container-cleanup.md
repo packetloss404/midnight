@@ -28,6 +28,10 @@ container when all of these are true:
   recorded as succeeded or failed. While a retry is still to come, the
   containers of the earlier attempts stay too.
 
+When the container of a replaced deployment still held a volume, removing it
+also releases the volume. A deploy that applies a volume restore used to leave
+such a hold behind.
+
 The deployment, its events, its cron run history and its stored logs stay. So do
 Docker volumes, images and networks.
 

@@ -88,11 +88,29 @@ type RuntimeActionInstanceStore interface {
 	SetDeploymentState(context.Context, string, string, string) error
 }
 
+// RuntimeActionCron applies runtime actions to a cron deployment. It has no
+// application container: what runs is its schedule and at most one run.
+type RuntimeActionCron interface {
+	HasSchedule(ctx context.Context, deploymentID string) (bool, error)
+	StopRuns(ctx context.Context, deploymentID string, grace time.Duration) error
+	Resume(ctx context.Context, deploymentID string) error
+}
+
+// VolumeLeaseReleaser ends the volume leases of containers that are gone. An
+// empty instanceID stands for every instance of the deployment.
+type VolumeLeaseReleaser interface {
+	DetachDeployment(ctx context.Context, deploymentID, instanceID string) error
+}
+
 type ActionExecutor struct {
-	Store         RuntimeActionStore
-	Runtime       RuntimeActionRuntime
-	Routes        RuntimeActionRouteWithdrawer
-	Instances     RuntimeActionInstanceStore
+	Store     RuntimeActionStore
+	Runtime   RuntimeActionRuntime
+	Routes    RuntimeActionRouteWithdrawer
+	Instances RuntimeActionInstanceStore
+	// Cron is nil when the runtime cannot run cron services.
+	Cron RuntimeActionCron
+	// Volumes is nil only in tests without volumes.
+	Volumes       VolumeLeaseReleaser
 	Operations    OperationUpdater
 	Cancels       CancelChecker
 	StopGrace     time.Duration
@@ -172,21 +190,39 @@ func (e ActionExecutor) Execute(ctx context.Context, job queue.Job) (ExecutionOu
 		}
 	}
 
+	cron := false
+	if e.Cron != nil {
+		if cron, err = e.Cron.HasSchedule(ctx, record.DeploymentID); err != nil {
+			return e.fail(ctx, out, record.ID, failurecodes.InternalError, err)
+		}
+	}
+
 	switch record.Action {
 	case RuntimeActionStop:
 		if !record.DeploymentActive {
 			return e.fail(ctx, out, record.ID, failurecodes.ResourceConflict,
 				errors.New("stop requires the active deployment"))
 		}
-		record.InstanceID = "" // withdraw every durable backend for this deployment
-		if err := e.withdraw(ctx, record); err != nil {
-			return e.fail(ctx, out, record.ID, failurecodes.ReconcileStepFailed, err)
-		}
-		if err := e.forEachInstance(ctx, record, func(id string) error { return e.Runtime.Stop(ctx, record.DeploymentID, id, e.stopGrace()) }); err != nil {
-			return e.fail(ctx, out, record.ID, failurecodes.AgentRuntimeUnavailable, err)
-		}
-		if err := e.setInstanceState(ctx, record.DeploymentID, "stopped", "stopped"); err != nil {
-			return e.fail(ctx, out, record.ID, failurecodes.InternalError, err)
+		if cron {
+			// There is no route to withdraw, so the stopped intent is recorded
+			// only once nothing runs. If the run cannot be stopped, the schedule
+			// continues and the stop can be requested again.
+			if err := e.Cron.StopRuns(ctx, record.DeploymentID, e.stopGrace()); err != nil {
+				return e.fail(ctx, out, record.ID, failurecodes.AgentRuntimeUnavailable, err)
+			}
+		} else {
+			record.InstanceID = "" // withdraw every durable backend for this deployment
+			if err := e.withdraw(ctx, record); err != nil {
+				return e.fail(ctx, out, record.ID, failurecodes.ReconcileStepFailed, err)
+			}
+			if err := e.forEachInstance(ctx, record, func(id string) error { return e.Runtime.Stop(ctx, record.DeploymentID, id, e.stopGrace()) }); err != nil {
+				return e.fail(ctx, out, record.ID, failurecodes.AgentRuntimeUnavailable, err)
+			}
+			// Volume leases stay: restart starts the same container again, so no
+			// other writer may take the volume until the deployment is removed.
+			if err := e.setInstanceState(ctx, record.DeploymentID, "stopped", "stopped"); err != nil {
+				return e.fail(ctx, out, record.ID, failurecodes.InternalError, err)
+			}
 		}
 		if err := e.Store.RecordRuntimeActionStep(ctx, record.ID, "stopped"); err != nil {
 			return e.fail(ctx, out, record.ID, failurecodes.InternalError, err)
@@ -200,29 +236,46 @@ func (e ActionExecutor) Execute(ctx context.Context, job queue.Job) (ExecutionOu
 				errors.New("restart requires the active deployment"))
 		}
 		if record.Step == "" {
-			if err := e.forEachInstance(ctx, record, func(id string) error { return e.Runtime.Stop(ctx, record.DeploymentID, id, e.stopGrace()) }); err != nil {
-				return e.fail(ctx, out, record.ID, failurecodes.AgentRuntimeUnavailable, err)
-			}
-			if err := e.setInstanceState(ctx, record.DeploymentID, "stopped", "stopped"); err != nil {
-				return e.fail(ctx, out, record.ID, failurecodes.InternalError, err)
+			if cron {
+				if err := e.Cron.StopRuns(ctx, record.DeploymentID, e.stopGrace()); err != nil {
+					return e.fail(ctx, out, record.ID, failurecodes.AgentRuntimeUnavailable, err)
+				}
+			} else {
+				if err := e.forEachInstance(ctx, record, func(id string) error { return e.Runtime.Stop(ctx, record.DeploymentID, id, e.stopGrace()) }); err != nil {
+					return e.fail(ctx, out, record.ID, failurecodes.AgentRuntimeUnavailable, err)
+				}
+				if err := e.setInstanceState(ctx, record.DeploymentID, "stopped", "stopped"); err != nil {
+					return e.fail(ctx, out, record.ID, failurecodes.InternalError, err)
+				}
 			}
 			if err := e.Store.RecordRuntimeActionStep(ctx, record.ID, "stopped"); err != nil {
 				return e.fail(ctx, out, record.ID, failurecodes.InternalError, err)
 			}
 		}
-		if err := e.forEachInstance(ctx, record, func(id string) error { return e.Runtime.Start(ctx, record.DeploymentID, id) }); err != nil {
-			return e.fail(ctx, out, record.ID, failurecodes.AgentRuntimeUnavailable, err)
-		}
-		if err := e.setInstanceState(ctx, record.DeploymentID, "running", "starting"); err != nil {
-			return e.fail(ctx, out, record.ID, failurecodes.InternalError, err)
-		}
-		if err := e.waitRestartReady(ctx, record); err != nil {
-			return e.fail(ctx, out, record.ID, failurecodes.ReconcileStepFailed, err)
+		if cron {
+			// Nothing to start and no readiness or route to wait for: the
+			// schedule continues once the running intent is recorded.
+			if err := e.Cron.Resume(ctx, record.DeploymentID); err != nil {
+				return e.fail(ctx, out, record.ID, failurecodes.InternalError, err)
+			}
+		} else {
+			if err := e.forEachInstance(ctx, record, func(id string) error { return e.Runtime.Start(ctx, record.DeploymentID, id) }); err != nil {
+				// A failed start can leave a container running, so nothing may
+				// keep trusting that these are stopped.
+				err = errors.Join(err, e.setInstanceState(ctx, record.DeploymentID, "stopped", "unavailable"))
+				return e.fail(ctx, out, record.ID, failurecodes.AgentRuntimeUnavailable, err)
+			}
+			if err := e.setInstanceState(ctx, record.DeploymentID, "running", "starting"); err != nil {
+				return e.fail(ctx, out, record.ID, failurecodes.InternalError, err)
+			}
+			if err := e.waitRestartReady(ctx, record); err != nil {
+				return e.fail(ctx, out, record.ID, failurecodes.ReconcileStepFailed, err)
+			}
 		}
 		if err := e.Store.RecordRuntimeActionStep(ctx, record.ID, "started"); err != nil {
 			return e.fail(ctx, out, record.ID, failurecodes.InternalError, err)
 		}
-		if e.Routes != nil {
+		if e.Routes != nil && !cron {
 			restorer, ok := e.Routes.(RuntimeActionRouteRestorer)
 			if !ok {
 				return e.fail(ctx, out, record.ID, failurecodes.ReconcileStepFailed, errors.New("runtime action route restorer is required"))
@@ -239,6 +292,13 @@ func (e ActionExecutor) Execute(ctx context.Context, job queue.Job) (ExecutionOu
 			return e.fail(ctx, out, record.ID, failurecodes.ResourceConflict,
 				errors.New("remove requires the active deployment to be stopped"))
 		}
+		if cron {
+			// A replaced deployment can still have a run that started before it
+			// was replaced. Its container stays for the container cleanup.
+			if err := e.Cron.StopRuns(ctx, record.DeploymentID, e.stopGrace()); err != nil {
+				return e.fail(ctx, out, record.ID, failurecodes.AgentRuntimeUnavailable, err)
+			}
+		}
 		record.InstanceID = ""
 		if err := e.withdraw(ctx, record); err != nil {
 			return e.fail(ctx, out, record.ID, failurecodes.ReconcileStepFailed, err)
@@ -248,6 +308,13 @@ func (e ActionExecutor) Execute(ctx context.Context, job queue.Job) (ExecutionOu
 		}
 		if err := e.setInstanceState(ctx, record.DeploymentID, "removed", "removed"); err != nil {
 			return e.fail(ctx, out, record.ID, failurecodes.InternalError, err)
+		}
+		if e.Volumes != nil {
+			// Every container of the deployment is gone, so nothing can write to
+			// its volumes and nothing can start them again.
+			if err := e.Volumes.DetachDeployment(ctx, record.DeploymentID, ""); err != nil {
+				return e.fail(ctx, out, record.ID, failurecodes.InternalError, err)
+			}
 		}
 		if err := e.Store.RecordRuntimeActionStep(ctx, record.ID, "removed"); err != nil {
 			return e.fail(ctx, out, record.ID, failurecodes.InternalError, err)

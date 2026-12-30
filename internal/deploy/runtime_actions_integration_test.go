@@ -1,0 +1,781 @@
+//go:build integration
+
+// Copyright 2026 Midnight Authors. SPDX-License-Identifier: Apache-2.0.
+
+package deploy_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	tc "github.com/testcontainers/testcontainers-go"
+	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
+	"github.com/testcontainers/testcontainers-go/wait"
+
+	"github.com/midnight/midnight/internal/api"
+	"github.com/midnight/midnight/internal/db/pg"
+	"github.com/midnight/midnight/internal/deploy"
+	"github.com/midnight/midnight/internal/failurecodes"
+	"github.com/midnight/midnight/internal/queue"
+	"github.com/midnight/midnight/internal/runtime"
+	"github.com/midnight/midnight/internal/serviceconfig"
+	"github.com/midnight/midnight/internal/varrefs"
+	"github.com/midnight/midnight/internal/volume"
+	"github.com/midnight/midnight/migrations"
+	"github.com/midnight/midnight/pkg/orailtypes"
+)
+
+const (
+	actionProject     = "prj_actions"
+	actionEnvironment = "env_actions"
+	cronPeriod        = 5 * time.Minute
+	actionImage       = "registry.example/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+)
+
+// actionStack runs runtime actions the way the worker does, against a real
+// database and a fake container host.
+type actionStack struct {
+	t       *testing.T
+	ctx     context.Context
+	pool    *pg.Pool
+	host    *fakeActionHost
+	cron    *deploy.CronExecutor
+	volumes *volume.PostgresStore
+	actions *api.PostgresDeploymentActionStore
+
+	mu    sync.Mutex
+	now   time.Time
+	count int
+}
+
+func newActionStack(t *testing.T) *actionStack {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	t.Cleanup(cancel)
+	container, err := tcpostgres.Run(ctx,
+		"postgres:16-alpine",
+		tcpostgres.WithDatabase("midnight"),
+		tcpostgres.WithUsername("midnight_test"),
+		tcpostgres.WithPassword("midnight_test"),
+		tc.WithWaitStrategy(wait.ForLog("database system is ready to accept connections").
+			WithOccurrence(2).WithStartupTimeout(2*time.Minute)),
+	)
+	if err != nil {
+		t.Skipf("Docker/Postgres unavailable: %v", err)
+	}
+	t.Cleanup(func() { _ = container.Terminate(context.Background()) })
+	dsn, err := container.ConnectionString(ctx, "sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := pg.Open(ctx, pg.PoolConfig{DSN: dsn, MaxConns: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if _, err := (&pg.MigrationRunner{Pool: pool, FS: migrations.FS, ManifestPath: "manifest.yaml"}).Up(ctx); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+	s := &actionStack{
+		t: t, ctx: ctx, pool: pool, host: newFakeActionHost(),
+		volumes: volume.NewPostgresStore(pool), actions: api.NewPostgresDeploymentActionStore(pool),
+		now: time.Date(2026, 12, 29, 12, 0, 30, 0, time.UTC),
+	}
+	s.cron = &deploy.CronExecutor{
+		Store: deploy.NewPostgresCronStore(pool), Runner: s.host, Variables: noVariables{}, Now: s.clock,
+	}
+	s.exec(`INSERT INTO projects (id,workspace_id,slug,display_name) VALUES ($1,'wrk_default','actions','Actions')`, actionProject)
+	s.exec(`INSERT INTO environments (id,project_id,slug,name) VALUES ($1,$2,'production','Production')`, actionEnvironment, actionProject)
+	return s
+}
+
+func (s *actionStack) clock() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.now
+}
+
+func (s *actionStack) advance(d time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.now = s.now.Add(d)
+}
+
+func (s *actionStack) exec(sql string, args ...any) {
+	s.t.Helper()
+	if _, err := s.pool.Exec(s.ctx, sql, args...); err != nil {
+		s.t.Fatalf("%v\n%s %v", err, sql, args)
+	}
+}
+
+func (s *actionStack) text(sql string, args ...any) string {
+	s.t.Helper()
+	var out *string
+	if err := s.pool.QueryRow(s.ctx, sql, args...).Scan(&out); err != nil {
+		s.t.Fatalf("%v\n%s %v", err, sql, args)
+	}
+	if out == nil {
+		return ""
+	}
+	return *out
+}
+
+// deployment inserts an active deployment of the service and returns its id.
+func (s *actionStack) deployment(service, name string) string {
+	s.t.Helper()
+	id := "dep_" + name
+	s.exec(`INSERT INTO services (id,project_id,slug,display_name) VALUES ($1,$2,$3,$3) ON CONFLICT DO NOTHING`,
+		"svc_"+service, actionProject, service)
+	s.exec(`INSERT INTO deployments (id,project_id,service_id,environment_id,action,state,image_ref,image_digest)
+		VALUES ($1,$2,$3,$4,'deploy_image','queued',$5,$6)`,
+		id, actionProject, "svc_"+service, actionEnvironment, actionImage, strings.SplitN(actionImage, "@", 2)[1])
+	s.exec(`UPDATE deployments SET state='deploying' WHERE id=$1`, id)
+	s.exec(`UPDATE deployments SET state='superseded',active=FALSE,runtime_desired_state='stopped',runtime_observed_state='stopped'
+		WHERE service_id=$1 AND active`, "svc_"+service)
+	s.exec(`UPDATE deployments SET state='active',active=TRUE,runtime_observed_state='running' WHERE id=$1`, id)
+	return id
+}
+
+// cronDeployment activates a deployment that is due every cronPeriod.
+func (s *actionStack) cronDeployment(service, name string) string {
+	s.t.Helper()
+	id := s.deployment(service, name)
+	config := serviceconfig.Default(actionProject, "svc_"+service, actionEnvironment)
+	config.RuntimeKind, config.CronSchedule, config.StartCommand = serviceconfig.RuntimeKindCron, "*/5 * * * *", "true"
+	config.CronMaxAttempts, config.CronRetryDelay = 3, 10*time.Second
+	config.RestartPolicy, config.HealthKind = "no", "none"
+	config = serviceconfig.Normalize(config)
+	raw, err := json.Marshal(config)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	sha := strings.Repeat("a", 64)
+	s.exec(`INSERT INTO deployment_config_snapshots (deployment_id,project_id,service_id,environment_id,config_version,effective_config,snapshot_sha256)
+		VALUES ($1,$2,$3,$4,0,$5::jsonb,$6)`, id, actionProject, "svc_"+service, actionEnvironment, string(raw), sha)
+	if err := s.cron.Store.Activate(s.ctx, runtime.ScheduleRequest{
+		DeploymentID: id, ProjectID: actionProject, EnvironmentID: actionEnvironment, ServiceID: "svc_" + service, Image: actionImage,
+	}, serviceconfig.Snapshot{
+		DeploymentID: id, ProjectID: actionProject, EnvironmentID: actionEnvironment, ServiceID: "svc_" + service, Config: config, SHA256: sha,
+	}); err != nil {
+		s.t.Fatalf("activate cron %s: %v", id, err)
+	}
+	s.exec(`UPDATE cron_schedule_cursors SET last_evaluated_at=$2 WHERE deployment_id=$1`, id, s.clock())
+	return id
+}
+
+// volumeDeployment starts a deployment whose container holds a new volume.
+func (s *actionStack) volumeDeployment(service, name string) (deploymentID, volumeID string) {
+	s.t.Helper()
+	id := s.deployment(service, name)
+	if _, err := deploy.NewInstanceStore(s.pool).Ensure(s.ctx, id, 1); err != nil {
+		s.t.Fatal(err)
+	}
+	s.exec(`UPDATE deployment_instances SET desired_state='running',observed_state='running' WHERE deployment_id=$1`, id)
+	created, err := s.volumes.Create(s.ctx, volume.VolumeCreateInput{
+		ProjectID: actionProject, ServiceID: "svc_" + service, EnvironmentID: actionEnvironment,
+		Name: "data", SizeBytes: 1024, MountPath: "/data",
+	})
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	attachment, err := s.attach(created.ID, id)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if err := s.volumes.ActivateAttachment(s.ctx, attachment.ID); err != nil {
+		s.t.Fatal(err)
+	}
+	s.host.set(id, true)
+	return id, created.ID
+}
+
+func (s *actionStack) attach(volumeID, deploymentID string) (volume.Attachment, error) {
+	record, err := s.volumes.Get(s.ctx, volumeID)
+	if err != nil {
+		return volume.Attachment{}, err
+	}
+	return s.volumes.RecordAttachment(s.ctx, volume.Attachment{
+		VolumeID: record.ID, DeploymentID: deploymentID, InstanceID: deploy.ReplicaInstanceID(deploymentID, 0),
+		ProjectID: record.ProjectID, ServiceID: record.ServiceID, EnvironmentID: record.EnvironmentID,
+		MountPath: record.MountPath, Status: volume.AttachmentPending,
+	})
+}
+
+func (s *actionStack) commit(deploymentID string, action deploy.RuntimeAction) (api.DeploymentActionResult, error) {
+	s.t.Helper()
+	s.count++
+	return s.actions.CommitRuntimeAction(s.ctx, api.RuntimeActionRequest{
+		ServiceID: s.text(`SELECT service_id FROM deployments WHERE id=$1`, deploymentID),
+		TargetID:  deploymentID, Action: action, TriggerKey: fmt.Sprintf("action-%d", s.count),
+	})
+}
+
+// run requests an action and lets the worker's executor apply it.
+func (s *actionStack) run(deploymentID string, action deploy.RuntimeAction) error {
+	s.t.Helper()
+	result, err := s.commit(deploymentID, action)
+	if err != nil {
+		s.t.Fatalf("request %s of %s: %v", action, deploymentID, err)
+	}
+	return s.apply(result, deploymentID, action)
+}
+
+func (s *actionStack) apply(result api.DeploymentActionResult, deploymentID string, action deploy.RuntimeAction) error {
+	payload, err := json.Marshal(deploy.DeploymentActionJobPayload{
+		SchemaVersion: deploy.DeploymentActionJobPayloadSchema, ActionID: result.ActionID,
+		OperationID: string(result.Operation.ID), DeploymentID: deploymentID, Action: action,
+	})
+	if err != nil {
+		return err
+	}
+	_, err = deploy.ActionExecutor{
+		Store: s.actions, Runtime: s.host, Instances: deploy.NewInstanceStore(s.pool),
+		Cron: s.cron, Volumes: s.volumes, Operations: api.NewPostgresOperationStore(s.pool), StopGrace: time.Second,
+		Readiness: deploy.ReadinessConfig{Timeout: time.Second, Interval: time.Millisecond},
+	}.Execute(s.ctx, queue.Job{ID: "job_" + result.ActionID, Payload: payload})
+	return err
+}
+
+func (s *actionStack) must(deploymentID string, action deploy.RuntimeAction) {
+	s.t.Helper()
+	if err := s.run(deploymentID, action); err != nil {
+		s.t.Fatalf("%s %s: %v", action, deploymentID, err)
+	}
+}
+
+func (s *actionStack) runDue() {
+	s.t.Helper()
+	if err := s.cron.RunDue(s.ctx); err != nil {
+		s.t.Fatalf("run due cron occurrences: %v", err)
+	}
+}
+
+func (s *actionStack) expectState(when, deploymentID, want string) {
+	s.t.Helper()
+	if got := s.text(`SELECT runtime_desired_state||'/'||runtime_observed_state FROM deployments WHERE id=$1`, deploymentID); got != want {
+		s.t.Fatalf("%s: deployment %s is %s, want %s", when, deploymentID, got, want)
+	}
+}
+
+// expectObserverLetGo waits for a cron pass that an action interrupted.
+func (s *actionStack) expectObserverLetGo(due <-chan error) {
+	s.t.Helper()
+	select {
+	case err := <-due:
+		if err != nil {
+			s.t.Fatalf("the interrupted observer reported %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		s.t.Fatal("the cron pass still observes a run that the action should have ended")
+	}
+}
+
+// expectRuns compares the runs of a service, oldest first, as state or
+// state:failure code.
+func (s *actionStack) expectRuns(when, service string, want ...string) {
+	s.t.Helper()
+	got := s.text(`SELECT string_agg(state||CASE WHEN failure_code<>'' THEN ':'||failure_code ELSE '' END,' ' ORDER BY due_at)
+		FROM cron_occurrence_runs WHERE service_id=$1`, "svc_"+service)
+	if got != strings.Join(want, " ") {
+		s.t.Fatalf("%s: cron runs = %q, want %q", when, got, strings.Join(want, " "))
+	}
+}
+
+func (s *actionStack) expectLease(when, volumeID, want string) {
+	s.t.Helper()
+	got := s.text(`SELECT v.status||':'||COALESCE((SELECT string_agg(a.status,',' ORDER BY a.deployment_id)
+		FROM volume_attachments a WHERE a.volume_id=v.id),'') FROM volumes v WHERE v.id=$1`, volumeID)
+	if got != want {
+		s.t.Fatalf("%s: volume = %q, want %q", when, got, want)
+	}
+}
+
+type noVariables struct{}
+
+func (noVariables) Resolve(context.Context, string, string, string) (map[string]string, error) {
+	return map[string]string{}, nil
+}
+
+func (noVariables) ResolveAtVersions(context.Context, string, string, string, []varrefs.VariableVersionRef) (map[string]string, error) {
+	return map[string]string{}, nil
+}
+
+// fakeActionHost holds one application container per deployment and the
+// containers of cron attempts.
+type fakeActionHost struct {
+	mu        sync.Mutex
+	running   map[string]bool // deployment id; a missing key is no container
+	stopErr   error
+	startErr  error
+	removeErr error
+
+	attempts map[string]*fakeAttempt // spec digest
+	started  []string
+	exitCode int  // of an attempt that ends on its own
+	hold     bool // attempts run until they are stopped or released
+	entered  chan struct{}
+}
+
+type fakeAttempt struct {
+	running  bool
+	exitCode int
+	ended    chan struct{}
+}
+
+func newFakeActionHost() *fakeActionHost {
+	return &fakeActionHost{running: map[string]bool{}, attempts: map[string]*fakeAttempt{}, entered: make(chan struct{}, 16)}
+}
+
+func (h *fakeActionHost) set(deploymentID string, running bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.running[deploymentID] = running
+}
+
+func (h *fakeActionHost) fail(stop, start, remove error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.stopErr, h.startErr, h.removeErr = stop, start, remove
+}
+
+func (h *fakeActionHost) attemptsStarted() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.started)
+}
+
+func (h *fakeActionHost) attemptsRunning() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	count := 0
+	for _, attempt := range h.attempts {
+		if attempt.running {
+			count++
+		}
+	}
+	return count
+}
+
+func (h *fakeActionHost) Start(_ context.Context, deploymentID, _ string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, exists := h.running[deploymentID]; !exists {
+		return errors.New("unknown instance")
+	}
+	h.running[deploymentID] = true
+	return h.startErr
+}
+
+func (h *fakeActionHost) ResolveRoutingTarget(_ context.Context, deploymentID, instanceID string) (runtime.RoutingTarget, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return runtime.RoutingTarget{
+		DeploymentID: deploymentID, InstanceID: instanceID, ProjectID: actionProject, EnvironmentID: actionEnvironment,
+		ContainerID: "ctr-" + deploymentID, ContainerIP: "10.42.0.9", Ready: h.running[deploymentID],
+	}, nil
+}
+
+func (h *fakeActionHost) Stop(_ context.Context, deploymentID, _ string, _ time.Duration) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.stopErr != nil {
+		return h.stopErr
+	}
+	if _, exists := h.running[deploymentID]; exists {
+		h.running[deploymentID] = false
+	}
+	return nil
+}
+
+func (h *fakeActionHost) Remove(_ context.Context, deploymentID, _ string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.removeErr != nil {
+		return h.removeErr
+	}
+	delete(h.running, deploymentID)
+	return nil
+}
+
+func (h *fakeActionHost) RunOneOff(ctx context.Context, request runtime.OneOffRequest) (runtime.OneOffResult, error) {
+	h.mu.Lock()
+	attempt := h.attempts[request.SpecSHA256]
+	if attempt == nil {
+		attempt = &fakeAttempt{running: h.hold, exitCode: h.exitCode, ended: make(chan struct{})}
+		if !h.hold {
+			close(attempt.ended)
+		}
+		h.attempts[request.SpecSHA256] = attempt
+		h.started = append(h.started, request.ScheduleRequest.DeploymentID)
+	}
+	h.mu.Unlock()
+	select {
+	case h.entered <- struct{}{}:
+	default:
+	}
+	select {
+	case <-attempt.ended:
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return runtime.OneOffResult{ContainerName: "run", ContainerID: "ctr-" + request.SpecSHA256[:8], ExitCode: attempt.exitCode}, nil
+	case <-ctx.Done():
+		// Like Docker: losing the observer does not end the container.
+		return runtime.OneOffResult{}, ctx.Err()
+	}
+}
+
+func (h *fakeActionHost) StopOneOff(_ context.Context, request runtime.OneOffRequest, _ time.Duration) (runtime.OneOffStop, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	attempt := h.attempts[request.SpecSHA256]
+	if attempt == nil {
+		return runtime.OneOffStop{}, nil
+	}
+	stop := runtime.OneOffStop{ContainerName: "run", ContainerID: "ctr-" + request.SpecSHA256[:8], Interrupted: attempt.running}
+	if attempt.running {
+		if h.stopErr != nil {
+			return stop, h.stopErr
+		}
+		attempt.running, attempt.exitCode = false, 143
+		close(attempt.ended)
+	}
+	code := attempt.exitCode
+	stop.ExitCode = &code
+	return stop, nil
+}
+
+// The cleanup sees every container of the host as stopped long ago.
+func (h *fakeActionHost) ManagedContainers(context.Context) ([]runtime.ManagedContainer, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []runtime.ManagedContainer
+	for id, running := range h.running {
+		out = append(out, runtime.ManagedContainer{
+			ContainerID: "ctr-" + id, DeploymentID: id, InstanceID: deploy.ReplicaInstanceID(id, 0), Stopped: !running,
+		})
+	}
+	return out, nil
+}
+
+func (h *fakeActionHost) ContainerStoppedAt(context.Context, string) (time.Time, bool, error) {
+	return time.Now().Add(-2 * time.Hour), true, nil
+}
+
+func (h *fakeActionHost) RemoveStoppedContainer(ctx context.Context, containerID string) error {
+	return h.Remove(ctx, strings.TrimPrefix(containerID, "ctr-"), "")
+}
+
+type allLogsRead struct{}
+
+func (allLogsRead) LogsReadSince(string, time.Time) bool { return true }
+
+func TestContainerCleanupReleasesALeftoverVolume(t *testing.T) {
+	t.Parallel()
+	s := newActionStack(t)
+	// A restore retired the volume while the old container held it, and the
+	// deploy that drained that container left the lease behind.
+	old, oldVolume := s.volumeDeployment("db", "db_old")
+	s.exec(`UPDATE volumes SET status='restore_retained' WHERE id=$1`, oldVolume)
+	current := s.deployment("db", "db_new")
+	s.host.set(current, false)
+	s.host.set(old, false)
+	cleaner := &deploy.ContainerCleaner{
+		Runtime: s.host, Store: deploy.NewPostgresContainerCleanupStore(s.pool), Logs: allLogsRead{},
+		Volumes: s.volumes, Retention: time.Hour,
+	}
+
+	s.host.fail(nil, nil, errors.New("device busy"))
+	if _, err := cleaner.RunOnce(s.ctx); err == nil {
+		t.Fatal("the failed removal reported success")
+	}
+	s.expectLease("after the failed removal", oldVolume, "restore_retained:active")
+
+	s.host.fail(nil, nil, nil)
+	if result, err := cleaner.RunOnce(s.ctx); err != nil || result.Removed != 1 {
+		t.Fatalf("cleanup = %+v, %v; want one removed container", result, err)
+	}
+	s.expectLease("after the removal", oldVolume, "restore_retained:detached")
+}
+
+func TestStoppedCronDeploymentStartsNoRunUntilItIsRestarted(t *testing.T) {
+	t.Parallel()
+	s := newActionStack(t)
+	id := s.cronDeployment("job", "job")
+	s.advance(cronPeriod)
+	s.runDue()
+	s.expectRuns("before the stop", "job", "succeeded")
+
+	s.must(id, deploy.RuntimeActionStop)
+	s.expectState("after the stop", id, "stopped/stopped")
+	for i := 0; i < 2; i++ {
+		s.advance(cronPeriod)
+		s.runDue()
+	}
+	s.expectRuns("while stopped", "job", "succeeded")
+
+	// Two due times passed. A restart must not make up for them.
+	s.must(id, deploy.RuntimeActionRestart)
+	s.expectState("after the restart", id, "running/running")
+	s.runDue()
+	s.expectRuns("right after the restart", "job", "succeeded")
+	s.advance(cronPeriod)
+	s.runDue()
+	s.expectRuns("at the next due time", "job", "succeeded", "succeeded")
+
+	s.must(id, deploy.RuntimeActionStop)
+	s.must(id, deploy.RuntimeActionRemove)
+	s.expectState("after the remove", id, "removed/removed")
+	s.advance(cronPeriod)
+	s.runDue()
+	s.expectRuns("after the remove", "job", "succeeded", "succeeded")
+	if got := s.host.attemptsStarted(); got != 2 {
+		t.Fatalf("started %d cron containers, want 2", got)
+	}
+}
+
+func TestStoppingCronDeploymentEndsItsRunFirst(t *testing.T) {
+	t.Parallel()
+	s := newActionStack(t)
+	id := s.cronDeployment("job", "job")
+	s.host.hold = true
+	s.advance(cronPeriod)
+	due := make(chan error, 1)
+	go func() { due <- s.cron.RunDue(s.ctx) }()
+	<-s.host.entered
+	s.expectRuns("before the stop", "job", "running")
+
+	// The container cannot be stopped: nothing may claim that it was, and the
+	// service keeps its schedule.
+	s.host.fail(errors.New("host is unreachable"), nil, nil)
+	if err := s.run(id, deploy.RuntimeActionStop); err == nil || !strings.Contains(err.Error(), "host is unreachable") {
+		t.Fatalf("stop error = %v, want the host error", err)
+	}
+	s.expectObserverLetGo(due)
+	s.expectState("after the failed stop", id, "running/running")
+	s.expectRuns("after the failed stop", "job", "running")
+	if got := s.text(`SELECT state FROM deployment_runtime_actions WHERE deployment_id=$1`, id); got != "failed" {
+		t.Fatalf("action = %s, want failed", got)
+	}
+
+	// The executor observes the same container again, not a second one.
+	go func() { due <- s.cron.RunDue(s.ctx) }()
+	<-s.host.entered
+	s.host.fail(nil, nil, nil)
+	s.must(id, deploy.RuntimeActionStop)
+	s.expectObserverLetGo(due)
+	if running := s.host.attemptsRunning(); running != 0 {
+		t.Fatalf("%d cron containers still run after the stop succeeded", running)
+	}
+	s.expectState("after the stop", id, "stopped/stopped")
+	s.expectRuns("after the stop", "job", "failed:"+string(failurecodes.CronRunStopped))
+	s.advance(cronPeriod)
+	s.runDue()
+	s.expectRuns("at the next due time", "job", "failed:"+string(failurecodes.CronRunStopped))
+	if got := s.host.attemptsStarted(); got != 1 {
+		t.Fatalf("started %d cron containers, want 1", got)
+	}
+}
+
+func TestStoppingCronDeploymentCancelsItsRetry(t *testing.T) {
+	t.Parallel()
+	s := newActionStack(t)
+	id := s.cronDeployment("job", "job")
+	s.host.exitCode = 3
+	s.advance(cronPeriod)
+	s.runDue()
+	s.expectRuns("before the stop", "job", "retry_wait:"+string(failurecodes.PredeployFailed))
+	before := s.host.attemptsStarted()
+
+	s.must(id, deploy.RuntimeActionStop)
+	s.expectRuns("after the stop", "job", "failed:"+string(failurecodes.CronRunStopped))
+	s.must(id, deploy.RuntimeActionRestart)
+	s.advance(20 * time.Second)
+	s.runDue()
+	s.expectRuns("when the retry would have been due", "job", "failed:"+string(failurecodes.CronRunStopped))
+	if got := s.host.attemptsStarted(); got != before {
+		t.Fatalf("started %d more cron containers after the stop", got-before)
+	}
+}
+
+// A run that ended by itself just before the stop keeps its own result.
+func TestStoppingCronDeploymentKeepsAFinishedResult(t *testing.T) {
+	t.Parallel()
+	s := newActionStack(t)
+	id := s.cronDeployment("job", "job")
+	s.host.hold = true
+	s.advance(cronPeriod)
+	ctx, loseWorker := context.WithCancel(s.ctx)
+	due := make(chan error, 1)
+	go func() { due <- s.cron.RunDue(ctx) }()
+	<-s.host.entered
+	loseWorker()
+	<-due
+	s.host.mu.Lock()
+	for _, attempt := range s.host.attempts {
+		attempt.running = false
+		close(attempt.ended)
+	}
+	s.host.mu.Unlock()
+	s.expectRuns("before the stop", "job", "running")
+
+	s.must(id, deploy.RuntimeActionStop)
+	s.expectRuns("after the stop", "job", "succeeded")
+}
+
+// Nothing may start between the moment the executor takes a stop and the
+// moment the stop is recorded.
+func TestCronScheduleIsHeldWhileAnActionRuns(t *testing.T) {
+	t.Parallel()
+	s := newActionStack(t)
+	id := s.cronDeployment("job", "job")
+	stop, err := s.commit(id, deploy.RuntimeActionStop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.actions.BeginRuntimeAction(s.ctx, stop.ActionID, string(stop.Operation.ID)); err != nil {
+		t.Fatal(err)
+	}
+	s.advance(cronPeriod)
+	s.runDue()
+	s.expectRuns("while the stop runs", "job")
+	if err := s.apply(stop, id, deploy.RuntimeActionStop); err != nil {
+		t.Fatal(err)
+	}
+	s.runDue()
+	s.expectRuns("after the stop", "job")
+}
+
+func TestRemovingDeploymentReleasesItsVolume(t *testing.T) {
+	t.Parallel()
+	s := newActionStack(t)
+	id, volumeID := s.volumeDeployment("db", "db")
+	s.expectLease("while running", volumeID, "attached:active")
+
+	// A container that could not be stopped keeps the volume.
+	s.host.fail(errors.New("host is unreachable"), nil, nil)
+	if err := s.run(id, deploy.RuntimeActionStop); err == nil {
+		t.Fatal("the failed stop reported success")
+	}
+	s.expectLease("after the failed stop", volumeID, "attached:active")
+	if got := s.text(`SELECT desired_state||'/'||observed_state FROM deployment_instances WHERE deployment_id=$1`, id); got != "running/running" {
+		t.Fatalf("instance after the failed stop = %s", got)
+	}
+
+	// A stopped container can start again, so it keeps the volume too.
+	s.host.fail(nil, nil, nil)
+	s.must(id, deploy.RuntimeActionRestart)
+	s.must(id, deploy.RuntimeActionStop)
+	s.expectLease("after the stop", volumeID, "attached:active")
+	if _, err := s.attach(volumeID, "dep_second_writer"); !errors.Is(err, volume.ErrVolumeAttached) {
+		t.Fatalf("second writer while a restart is possible: %v, want ErrVolumeAttached", err)
+	}
+	s.must(id, deploy.RuntimeActionRestart)
+	s.expectLease("after the restart", volumeID, "attached:active")
+	s.must(id, deploy.RuntimeActionStop)
+
+	s.host.fail(nil, nil, errors.New("device busy"))
+	if err := s.run(id, deploy.RuntimeActionRemove); err == nil {
+		t.Fatal("the failed remove reported success")
+	}
+	s.expectLease("after the failed remove", volumeID, "attached:active")
+	s.expectState("after the failed remove", id, "stopped/stopped")
+
+	s.host.fail(nil, nil, nil)
+	s.must(id, deploy.RuntimeActionRemove)
+	s.expectLease("after the remove", volumeID, "ready:detached")
+	s.expectState("after the remove", id, "removed/removed")
+	if _, err := s.attach(volumeID, "dep_second_writer"); err != nil {
+		t.Fatalf("a new writer after the remove: %v", err)
+	}
+}
+
+func TestDeletingServiceWithVolumeFollowsTheConfirmedStop(t *testing.T) {
+	t.Parallel()
+	s := newActionStack(t)
+	resources := api.NewPostgresResourceStore(s.pool)
+	remove := func(service string) error {
+		current, err := resources.GetService(s.ctx, orailtypes.ID("svc_"+service))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = resources.DeleteServiceCAS(s.ctx, current.ID, current.ResourceVersion)
+		return err
+	}
+
+	stopped, stoppedVolume := s.volumeDeployment("stopped", "stopped")
+	if err := remove("stopped"); !errors.Is(err, api.ErrServiceDeleteRunning) {
+		t.Fatalf("delete while running: %v, want ErrServiceDeleteRunning", err)
+	}
+	s.must(stopped, deploy.RuntimeActionStop)
+	if err := remove("stopped"); err != nil {
+		t.Fatalf("delete after a confirmed stop: %v", err)
+	}
+	s.expectLease("after the delete", stoppedVolume, "soft_deleted:")
+
+	removed, _ := s.volumeDeployment("removed", "removed")
+	s.must(removed, deploy.RuntimeActionStop)
+	s.must(removed, deploy.RuntimeActionRemove)
+	if err := remove("removed"); err != nil {
+		t.Fatalf("delete after a remove: %v", err)
+	}
+
+	// The stop failed, so the container may still write to the volume.
+	failed, failedVolume := s.volumeDeployment("failed", "failed")
+	s.host.fail(errors.New("host is unreachable"), nil, nil)
+	if err := s.run(failed, deploy.RuntimeActionStop); err == nil {
+		t.Fatal("the failed stop reported success")
+	}
+	s.host.fail(nil, nil, nil)
+	if err := remove("failed"); !errors.Is(err, api.ErrServiceDeleteBlocked) {
+		t.Fatalf("delete after a failed stop: %v, want ErrServiceDeleteBlocked", err)
+	}
+	s.expectLease("after the refused delete", failedVolume, "attached:active")
+	s.must(failed, deploy.RuntimeActionRemove)
+	if err := remove("failed"); err != nil {
+		t.Fatalf("delete after removing the deployment whose stop failed: %v", err)
+	}
+
+	// The start reported an error although the container came up.
+	unsure, _ := s.volumeDeployment("unsure", "unsure")
+	s.must(unsure, deploy.RuntimeActionStop)
+	s.host.fail(nil, errors.New("timed out"), nil)
+	if err := s.run(unsure, deploy.RuntimeActionRestart); err == nil {
+		t.Fatal("the failed restart reported success")
+	}
+	s.host.fail(nil, nil, nil)
+	if err := remove("unsure"); !errors.Is(err, api.ErrServiceDeleteBlocked) {
+		t.Fatalf("delete after a failed restart: %v, want ErrServiceDeleteBlocked", err)
+	}
+
+	// A promotion marks the replaced deployment stopped before its container
+	// is. Stopping the new one says nothing about the old container.
+	_, drainingVolume := s.volumeDeployment("draining", "draining_old")
+	s.must(s.deployment("draining", "draining_new"), deploy.RuntimeActionStop)
+	if err := remove("draining"); !errors.Is(err, api.ErrServiceDeleteBlocked) {
+		t.Fatalf("delete while the replaced container runs: %v, want ErrServiceDeleteBlocked", err)
+	}
+	s.expectLease("while the replaced container runs", drainingVolume, "attached:active")
+
+	// A failed deploy records its instances as removed even when it could not
+	// remove their containers. Removing that deployment settles it.
+	broken, brokenVolume := s.volumeDeployment("broken", "broken")
+	s.exec(`UPDATE deployment_instances SET desired_state='removed',observed_state='removed' WHERE deployment_id=$1`, broken)
+	s.exec(`UPDATE deployments SET state='superseded',active=FALSE,runtime_observed_state='unknown' WHERE id=$1`, broken)
+	if err := remove("broken"); !errors.Is(err, api.ErrServiceDeleteBlocked) {
+		t.Fatalf("delete while a failed deploy may still run: %v, want ErrServiceDeleteBlocked", err)
+	}
+	s.expectLease("while a failed deploy may still run", brokenVolume, "attached:active")
+	s.must(broken, deploy.RuntimeActionRemove)
+	if err := remove("broken"); err != nil {
+		t.Fatalf("delete after removing the failed deploy: %v", err)
+	}
+}
