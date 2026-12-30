@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -453,16 +454,20 @@ func TestRedeployPendingAttemptReusesUnknownOutcomeAndRotatesAfterSuccess(t *tes
 // after stop and restart used to reuse the first one and do nothing.
 func TestRepeatedRuntimeActionsUseNewKeys(t *testing.T) {
 	type sentAction struct{ action, key string }
-	var sent []sentAction
-	dropNext := false
+	var (
+		mu       sync.Mutex // guards sent, which the server appends to
+		sent     []sentAction
+		dropNext atomic.Bool
+	)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			_, _ = io.WriteString(w, `[{"id":"dpl_1","deployment_id":"dpl_1","service_id":"svc_1","environment_id":"env_prod","operation_id":"op_1","operation_state":"SUCCEEDED","status":"ACTIVE","active":true}]`)
 			return
 		}
+		mu.Lock()
 		sent = append(sent, sentAction{action: path.Base(r.URL.Path), key: r.Header.Get("Idempotency-Key")})
-		if dropNext {
-			dropNext = false
+		mu.Unlock()
+		if dropNext.CompareAndSwap(true, false) {
 			connection, _, err := w.(http.Hijacker).Hijack()
 			if err != nil {
 				t.Error(err)
@@ -494,6 +499,11 @@ func TestRepeatedRuntimeActionsUseNewKeys(t *testing.T) {
 		if code != wantCode {
 			t.Fatalf("%s exit=%d, want %d; stdout=%q stderr=%q", action, code, wantCode, stdout.String(), stderr.String())
 		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(sent) == 0 {
+			t.Fatalf("%s sent nothing", action)
+		}
 		last := sent[len(sent)-1]
 		if last.action != action || last.key == "" {
 			t.Fatalf("%s sent %+v", action, last)
@@ -517,26 +527,26 @@ func TestRepeatedRuntimeActionsUseNewKeys(t *testing.T) {
 	distinct("remove, remove", run("remove", 0), run("remove", 0))
 
 	// A retry after a lost response is the same attempt and keeps its key.
-	dropNext = true
+	dropNext.Store(true)
 	lostStop := run("stop", 1)
 	if retry := run("stop", 0); retry != lostStop {
 		t.Fatalf("retry after a lost response sent key %q, want %q", retry, lostStop)
 	}
 
 	// Once another action was accepted, that attempt is no longer a retry.
-	dropNext = true
+	dropNext.Store(true)
 	lostStop = run("stop", 1)
 	run("restart", 0)
 	distinct("lost stop, restart, stop", lostStop, run("stop", 0))
-	dropNext = true
+	dropNext.Store(true)
 	lostRestart := run("restart", 1)
 	run("stop", 0, "--idempotency-key", "caller-owned-stop")
 	distinct("lost restart, stop, restart", lostRestart, run("restart", 0))
 
 	// A failed or unconfirmed action does not outdate it.
-	dropNext = true
+	dropNext.Store(true)
 	lostStop = run("stop", 1)
-	dropNext = true
+	dropNext.Store(true)
 	run("restart", 1)
 	if retry := run("stop", 0); retry != lostStop {
 		t.Fatalf("stop after an unconfirmed restart sent key %q, want %q", retry, lostStop)

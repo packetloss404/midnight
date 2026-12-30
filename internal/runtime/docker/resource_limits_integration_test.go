@@ -63,7 +63,14 @@ func TestResourceLimitsAgainstDocker(t *testing.T) {
 			fi`,
 		},
 		{name: "cpu limit above the host core count still starts", cpu: 1_024_000, command: "true"},
-		{name: "exceeding the memory limit kills the run", memory: 32 << 20, command: "exec tail /dev/zero", wantExit: 137, wantOOM: true},
+		{
+			// The shell outlives the killed process for a moment. containerd
+			// watches for OOM kills only until the container's cgroup is gone, so
+			// Docker can miss one that ends the main process.
+			name: "exceeding the memory limit kills the process", memory: 32 << 20,
+			command:  "tail /dev/zero; code=$?; sleep 2; exit $code",
+			wantExit: 137, wantOOM: true,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			sum := sha256.Sum256([]byte(fmt.Sprintf("%s-%d", token, i)))
