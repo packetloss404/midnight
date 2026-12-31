@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/midnight/midnight/internal/failurecodes"
+	"github.com/midnight/midnight/internal/identity"
 	"github.com/midnight/midnight/pkg/orailtypes"
 )
 
@@ -71,6 +72,38 @@ func TestEnvironmentConditionalLifecycleUsesAtomicVersionCAS(t *testing.T) {
 	handler.ServeHTTP(deleted, deleteRequest)
 	if deleted.Code != http.StatusNoContent {
 		t.Fatalf("DELETE = %d body=%s", deleted.Code, deleted.Body.String())
+	}
+}
+
+// With sign-in enabled the route works on a store that wraps the canonical one
+// for access checks. The wrapper must not hide the conditional mutations.
+func TestOperatorChangesEnvironmentsWhileSignInIsEnabled(t *testing.T) {
+	stack, manager := productReadDataFixture(t)
+	handler := NewRouterWithDataStack(stack)
+	login, err := manager.Login(t.Context(), identity.LoginRequest{
+		Email: "alice@example.com", Password: "correct horse battery staple",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(method, token, etag, body string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(method, v1alphaPrefix+"/environments/env_a", strings.NewReader(body))
+		request.Header.Set("Authorization", "Bearer "+token)
+		request.Header.Set("If-Match", etag)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+
+	if updated := send(http.MethodPatch, stack.APIBearerToken, `"1"`, `{"name":"Next"}`); updated.Code != http.StatusOK || updated.Header().Get("ETag") != `"2"` {
+		t.Fatalf("operator PATCH = %d ETag=%q body=%s", updated.Code, updated.Header().Get("ETag"), updated.Body.String())
+	}
+	if refused := send(http.MethodDelete, login.AccessToken, `"2"`, ""); refused.Code != http.StatusForbidden {
+		t.Fatalf("human DELETE = %d body=%s", refused.Code, refused.Body.String())
+	}
+	assertConditionalProblem(t, send(http.MethodDelete, stack.APIBearerToken, `"1"`, ""), http.StatusPreconditionFailed, failurecodes.PreconditionFailed)
+	if deleted := send(http.MethodDelete, stack.APIBearerToken, `"2"`, ""); deleted.Code != http.StatusNoContent {
+		t.Fatalf("operator DELETE = %d body=%s", deleted.Code, deleted.Body.String())
 	}
 }
 

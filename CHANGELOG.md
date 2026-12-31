@@ -68,6 +68,8 @@ package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
   after a lost connection still counts as the same request, and so does one
   after an error from a proxy in front of the server. See
   [repeating a command](cmd/midnight/README.md#repeating-a-command).
+- An operator token can update and delete environments while sign-in is enabled.
+  The server used to answer `503` to both.
 - `midnight up` starts a new deployment every time, even if no file changed.
   For 24 hours, a repeat with the same files used to report the earlier
   deployment, including after a rollback, a stop or a failed deployment. A

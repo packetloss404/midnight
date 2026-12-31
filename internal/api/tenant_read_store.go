@@ -210,6 +210,37 @@ func (s tenantEnvironmentStore) DeleteEnvironment(ctx context.Context, id orailt
 	return s.base.DeleteEnvironment(ctx, id)
 }
 
+// The environment routes look for these methods on the store they are given.
+// Without them they answer 503 to an operator as soon as sign-in is enabled.
+var _ ConditionalEnvironmentStore = tenantEnvironmentStore{}
+
+func (s tenantEnvironmentStore) UpdateEnvironmentCAS(ctx context.Context, environment Environment, expectedVersion int64) (Environment, error) {
+	conditional, err := s.conditional(ctx)
+	if err != nil {
+		return Environment{}, err
+	}
+	return conditional.UpdateEnvironmentCAS(ctx, environment, expectedVersion)
+}
+
+func (s tenantEnvironmentStore) DeleteEnvironmentCAS(ctx context.Context, id orailtypes.ID, expectedVersion int64) error {
+	conditional, err := s.conditional(ctx)
+	if err != nil {
+		return err
+	}
+	return conditional.DeleteEnvironmentCAS(ctx, id, expectedVersion)
+}
+
+func (s tenantEnvironmentStore) conditional(ctx context.Context) (ConditionalEnvironmentStore, error) {
+	if humanProductPrincipal(ctx) {
+		return nil, identity.ErrAuthorizationDenied
+	}
+	conditional, ok := s.base.(ConditionalEnvironmentStore)
+	if !ok {
+		return nil, errors.New("the environment store has no conditional mutations")
+	}
+	return conditional, nil
+}
+
 func humanProductPrincipal(ctx context.Context) bool {
 	principal, ok := productPrincipalFromContext(ctx)
 	return ok && principal.Kind == productPrincipalHuman
