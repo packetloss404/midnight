@@ -1554,6 +1554,7 @@ type cliDeployment struct {
 	OperationState string    `json:"operation_state"`
 	Status         string    `json:"status"`
 	Active         bool      `json:"active"`
+	RuntimeState   string    `json:"runtime_desired_state,omitempty"`
 	LastEventAt    time.Time `json:"last_event_at,omitempty"`
 }
 

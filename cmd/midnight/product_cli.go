@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -1177,18 +1178,7 @@ func runVariableList(args []string, stdout, stderr io.Writer) int {
 		}
 		path = humanVariableCollectionAPIPath(service, environment)
 	} else {
-		query := url.Values{}
-		query.Set("project_id", strings.TrimSpace(*f.projectID))
-		query.Set("environment_id", strings.TrimSpace(*f.environmentID))
-		query.Set("service_id", strings.TrimSpace(*f.serviceID))
-		for key, values := range query {
-			if len(values) == 0 || values[0] == "" {
-				query.Del(key)
-			}
-		}
-		if encoded := query.Encode(); encoded != "" {
-			path += "?" + encoded
-		}
+		path = recoveryVariableListAPIPath(*f.projectID, *f.environmentID, *f.serviceID)
 	}
 	raw, err := client.doJSON(http.MethodGet, path, nil, "", &variables)
 	if err != nil {
@@ -1212,6 +1202,22 @@ func runVariableList(args []string, stdout, stderr io.Writer) int {
 	}
 	writeVariableTable(stdout, variables)
 	return 0
+}
+
+func recoveryVariableListAPIPath(projectID, environmentID, serviceID string) string {
+	query := url.Values{}
+	for name, value := range map[string]string{
+		"project_id": projectID, "environment_id": environmentID, "service_id": serviceID,
+	} {
+		if value = strings.TrimSpace(value); value != "" {
+			query.Set(name, value)
+		}
+	}
+	path := "/api/v1alpha/variables"
+	if len(query) > 0 {
+		path += "?" + query.Encode()
+	}
+	return path
 }
 
 type variableListFlags struct {
@@ -1273,8 +1279,9 @@ func runVariableSetWithInput(args []string, stdin io.Reader, stdout, stderr io.W
 	}
 	name := fs.Arg(0)
 	var (
-		request any
-		path    = "/api/v1alpha/variables"
+		request  any
+		path     = "/api/v1alpha/variables"
+		listPath string
 	)
 	if human {
 		if !validHumanVariableName(name) {
@@ -1296,6 +1303,7 @@ func runVariableSetWithInput(args []string, stdin io.Reader, stdout, stderr io.W
 			return 64
 		}
 		path = humanVariableCollectionAPIPath(service, environment)
+		listPath = path
 		request = humanVariableCreateRequest{Name: name, Scope: strings.TrimSpace(*f.scope), Value: resolvedValue}
 		if err := validateVariableRequestBodySize(request); err != nil {
 			fmt.Fprintf(stderr, "midnight variable set: %s\n", err)
@@ -1314,18 +1322,25 @@ func runVariableSetWithInput(args []string, stdin io.Reader, stdout, stderr io.W
 		if suppliedFlags["expected-version"] {
 			legacyRequest.ExpectedVersion = f.expectedVersion
 		}
+		listPath = recoveryVariableListAPIPath(*f.projectID, *f.environmentID, *f.serviceID)
 		request = legacyRequest
 	}
-	resolvedKey, err := resolveVariableIdempotencyKey(*f.key, client.token, "create", http.MethodPost, path, request)
-	if err != nil {
-		fmt.Fprintf(stderr, "midnight variable set: prepare retry-safe request: %s\n", err)
-		return 64
-	}
-	var variable cliVariable
-	raw, err := client.doJSON(http.MethodPost, path, request, resolvedKey, &variable)
-	if err != nil {
-		fmt.Fprintf(stderr, "midnight variable set: %s\n", safeVariableAPIError(err, resolvedValue))
-		return 1
+	variable, raw, code := sendRepeatableMutation(client, repeatableMutation[cliVariable]{
+		Command: "variable set", ExplicitKey: *f.key, Operation: "variable-set",
+		Method: http.MethodPost, Path: path, Body: request,
+		Describe: func(err error) string { return safeVariableAPIError(err, resolvedValue) },
+		StillHolds: func(set cliVariable) (bool, error) {
+			var variables []cliVariable
+			if _, err := client.doJSON(http.MethodGet, listPath, nil, "", &variables); err != nil {
+				return false, errors.New(safeVariableAPIError(err, resolvedValue))
+			}
+			return slices.ContainsFunc(variables, func(current cliVariable) bool {
+				return current.ID == set.ID && current.Version == set.Version
+			}), nil
+		},
+	}, stderr)
+	if code != 0 {
+		return code
 	}
 	if err := validateVariableMetadataResponse(raw); err != nil {
 		fmt.Fprintf(stderr, "midnight variable set: invalid metadata response: %s\n", err)
@@ -1370,7 +1385,7 @@ func defineVariableSetFlags(fs *flag.FlagSet) variableSetFlags {
 		value:           fs.String("value", "", "variable value"),
 		useStdin:        fs.Bool("stdin", false, "read the exact variable value from standard input"),
 		expectedVersion: fs.Int("expected-version", 0, "current version required when replacing an existing variable"),
-		key:             fs.String("idempotency-key", "", "idempotency key for the set request"),
+		key:             cliIdempotencyKeyFlag(fs, "stable retry key (a pending attempt is reused when omitted)"),
 	}
 }
 

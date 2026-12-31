@@ -201,13 +201,15 @@ framework flags, and the exit codes.
 The server keeps an idempotency key for 24 hours and answers a repeated key
 with its first result. Most commands that change something therefore send a new
 random key each time, so the same command takes effect again after the state
-changed. For example, `service create` works again after `service delete`.
+changed. For example, `service create` works again after `service delete`, and
+every `up` starts a new deployment, even if no file changed.
 
 If the outcome is unknown, for example after a lost connection or an error from
 a proxy in front of the server, the CLI keeps the key and exits with an error.
 Run the same command again and it counts as the same request. If the resource
 was deleted in the meantime, most create commands send a new request instead of
-reporting the old result.
+reporting the old result. `up` does the same if its deployment was replaced,
+stopped or removed.
 
 A kept key is a file in `midnight/pending-mutations` in the user's cache
 directory. It holds only the random key, and its name is a hash. Set
@@ -216,12 +218,11 @@ container without a home directory. With `--idempotency-key` the CLI writes no
 file, and every use of that key within 24 hours returns the first result.
 
 These commands derive the key from the request instead: `project create`,
-`environment create`, `environment update`, `variable set`, `variable update`,
+`environment create`, `environment update`, `variable update`,
 `variable delete`, `service config put`, `monitor channel create`,
-`monitor subscribe`, `volume restore apply`, `up`, `cancel`, and the commands
-that delete a project, volume policy, monitor, custom domain or TCP proxy by
-its ID. Within 24 hours, an identical request returns the first result. To set
-a variable again after deleting it, pass a new `--idempotency-key`.
+`monitor subscribe`, `volume restore apply`, `cancel`, and the commands that
+delete a project, volume policy, monitor, custom domain or TCP proxy by its ID.
+Within 24 hours, an identical request returns the first result.
 
 The slug of a deleted environment and the name of a deleted volume stay
 reserved. Creating the volume again fails with `409 RESOURCE_CONFLICT`. An
@@ -398,11 +399,13 @@ midnight variable delete \
 
 `--stdin` preserves the bytes it reads exactly, including a trailing newline.
 `--value` remains available for compatibility but can expose a secret through
-shell history and process listings. When `--idempotency-key` is omitted, human
-mutations derive a stable, versioned HMAC from the active session and exact
-route/body intent; the visible key does not contain a raw or guessable value
-digest. `set` is create-only for humans. Use `update` with an exact variable ID
-and positive version for replacement. New human-created names must match
+shell history and process listings. When `--idempotency-key` is omitted, `set`
+sends a random key, and `update` and `delete` derive a stable, versioned HMAC
+from the active session and exact route/body intent. Neither the visible key nor
+the kept file of an unconfirmed `set` contains the value or a guessable digest of
+it. `set` is create-only for humans, so repeating it while the variable exists
+fails with `409 RESOURCE_CONFLICT`. Use `update` with an exact variable ID and
+positive version for replacement. New human-created names must match
 `[A-Za-z_][A-Za-z0-9_]*` and are limited to 255 bytes; list/update/delete
 remain compatible with recovery-created legacy names. The API and CLI accept
 an explicitly empty value. Saving variable desired state does not deploy or
@@ -577,16 +580,18 @@ and `.midnightignore`) and uploads the raw bytes to:
 POST /api/v1alpha/services/{service_id}/up
 Content-Type: application/gzip
 Content-Length: {exact compressed byte count}
-Idempotency-Key: midnight-up-v1-{sha256-of-upload-intent}
+Idempotency-Key: {--idempotency-key, or a random key}
 X-Midnight-Archive-Digest: sha256:{digest of exact compressed bytes}
 X-Midnight-Commit-Message: {--message, optional}
 X-Midnight-Environment:    {--env or linked environment, required}
 ```
 
-Pass `--idempotency-key` to supply an explicit retry key. Otherwise the CLI
-derives a stable key from the exact prepared gzip bytes, resolved service,
-environment, and optional message. Repeating the same invocation therefore
-replays safely, while changing any of those inputs creates a different key.
+Each run starts a new deployment, even with unchanged files. If the outcome of
+an upload is unknown, the CLI keeps its key, and running the same command again
+does not deploy twice. This holds as long as the prepared gzip bytes, service,
+environment and message are the same. Pass `--idempotency-key` to supply an
+explicit retry key, for example in a CI job that may run twice for one commit.
+See [repeating a command](#repeating-a-command).
 
 Human-session uploads have a hard 50 MiB compressed maximum and also bound
 archive entries and expanded bytes. `MIDNIGHT_UP_BODY_LIMIT_BYTES` may lower

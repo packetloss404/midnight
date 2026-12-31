@@ -794,7 +794,7 @@ func TestRunUpHumanSessionSendsExactTenantUploadRequest(t *testing.T) {
 	}
 }
 
-func TestRunUpGeneratedIdempotencyKeyBindsStableArchiveAndIntent(t *testing.T) {
+func TestRunUpSendsAStableArchiveUnderANewKeyEachTime(t *testing.T) {
 	requests := make(chan capturedUpRequest, 5)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests <- captureUpRequest(r)
@@ -842,27 +842,25 @@ func TestRunUpGeneratedIdempotencyKeyBindsStableArchiveAndIntent(t *testing.T) {
 	}
 	changedArchive := invoke()
 
-	baselineKey := baseline.Header.Get("Idempotency-Key")
-	if !strings.HasPrefix(baselineKey, "midnight-up-v1-") {
-		t.Fatalf("generated key=%q, want versioned deterministic key", baselineKey)
-	}
 	if got := baseline.Header.Get("Expect"); got != "100-continue" {
 		t.Fatalf("Expect=%q, want 100-continue preflight", got)
-	}
-	if got := repeated.Header.Get("Idempotency-Key"); got != baselineKey {
-		t.Fatalf("identical archive key=%q, want %q", got, baselineKey)
 	}
 	if !bytes.Equal(baseline.Body, repeated.Body) {
 		t.Fatal("separate invocations over unchanged input produced different archives")
 	}
+	usedBy := map[string]string{}
 	for name, request := range map[string]capturedUpRequest{
-		"environment": changedEnvironment,
-		"message":     changedMessage,
-		"archive":     changedArchive,
+		"first run":           baseline,
+		"repeated run":        repeated,
+		"changed environment": changedEnvironment,
+		"changed message":     changedMessage,
+		"changed archive":     changedArchive,
 	} {
-		if got := request.Header.Get("Idempotency-Key"); got == baselineKey {
-			t.Fatalf("changed %s retained generated key %q", name, got)
+		key := request.Header.Get("Idempotency-Key")
+		if key == "" || usedBy[key] != "" {
+			t.Fatalf("%s sent key %q, already used by %q", name, key, usedBy[key])
 		}
+		usedBy[key] = name
 	}
 	if !bytes.Equal(baseline.Body, changedEnvironment.Body) {
 		t.Fatal("environment-only change unexpectedly changed archive bytes")

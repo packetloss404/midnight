@@ -1210,7 +1210,7 @@ func TestVariableHumanListUsesExactTenantRouteAndShowsVersion(t *testing.T) {
 	}
 }
 
-func TestVariableHumanSetUsesCreateOnlyBodyStdinAndStableHMACKey(t *testing.T) {
+func TestVariableHumanSetUsesCreateOnlyBodyStdinAndOpaqueKey(t *testing.T) {
 	const secret = "postgres://user:private-password@db/app"
 	var keys []string
 	var bodies []map[string]json.RawMessage
@@ -1261,11 +1261,11 @@ func TestVariableHumanSetUsesCreateOnlyBodyStdinAndStableHMACKey(t *testing.T) {
 			t.Fatalf("output leaked secret: stdout=%q stderr=%q", stdout.String(), stderr.String())
 		}
 	}
-	if len(keys) != 2 || keys[0] != keys[1] {
-		t.Fatalf("keys = %#v, want stable exact-intent HMAC", keys)
+	if len(keys) != 2 || keys[0] == keys[1] {
+		t.Fatalf("keys = %#v, want a new key for each confirmed request", keys)
 	}
-	if !strings.HasPrefix(keys[0], "midnight-variable-create-v1-") || strings.Contains(keys[0], secret) {
-		t.Fatalf("generated key = %q, want opaque versioned key", keys[0])
+	if strings.Contains(keys[0]+keys[1], secret) {
+		t.Fatalf("generated keys = %q contain the value", keys)
 	}
 	for _, body := range bodies {
 		if len(body) != 3 || body["name"] == nil || body["scope"] == nil || body["value"] == nil {
@@ -1392,10 +1392,20 @@ func TestVariableHumanDeleteUsesExactItemAndCASOnly(t *testing.T) {
 	}
 }
 
-func TestVariableHumanCreateTreatsExplicitEmptyValueAndEmptyStdinAsSameIntent(t *testing.T) {
+func TestVariableHumanCreateRetryTreatsExplicitEmptyValueAndEmptyStdinAsSameIntent(t *testing.T) {
 	var keys []string
 	var values []string
+	const created = `{
+			"id":"var_empty","name":"EMPTY","scope":"secret",
+			"workspace_id":"wrk_1","project_id":"prj_1",
+			"environment_id":"env_prod","service_id":"svc_api",
+			"version":1,"length_bucket":"empty","value_kind":"literal"
+		}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet { // The retry checks that the variable still exists.
+			_, _ = io.WriteString(w, "["+created+"]")
+			return
+		}
 		if r.Method != http.MethodPost ||
 			r.URL.Path != "/api/v1alpha/services/svc_api/environments/env_prod/variables" {
 			t.Fatalf("request = %s %s, want nested human create", r.Method, r.URL.Path)
@@ -1406,17 +1416,17 @@ func TestVariableHumanCreateTreatsExplicitEmptyValueAndEmptyStdinAsSameIntent(t 
 			t.Fatal(err)
 		}
 		values = append(values, body.Value)
+		if len(values) == 1 {
+			dropConnection(w)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write([]byte(`{
-			"id":"var_empty","name":"EMPTY","scope":"secret",
-			"workspace_id":"wrk_1","project_id":"prj_1",
-			"environment_id":"env_prod","service_id":"svc_api",
-			"version":1,"length_bucket":"empty","value_kind":"literal"
-		}`))
+		_, _ = io.WriteString(w, created)
 	}))
 	defer server.Close()
 	setVariableHumanSession(t, server.URL)
+	t.Setenv(mutationJournalDirEnv, t.TempDir())
 
 	invocations := []struct {
 		args  []string
@@ -1439,7 +1449,7 @@ func TestVariableHumanCreateTreatsExplicitEmptyValueAndEmptyStdinAsSameIntent(t 
 			},
 		},
 	}
-	for _, invocation := range invocations {
+	for index, invocation := range invocations {
 		var stdout bytes.Buffer
 		var stderr bytes.Buffer
 		code := runVariableSetWithInput(
@@ -1448,7 +1458,7 @@ func TestVariableHumanCreateTreatsExplicitEmptyValueAndEmptyStdinAsSameIntent(t 
 			&stdout,
 			&stderr,
 		)
-		if code != 0 {
+		if wantCode := 1 - index; code != wantCode {
 			t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 		}
 	}

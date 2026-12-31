@@ -25,7 +25,20 @@ type repeatableMutation[T any] struct {
 	// It is consulted only for a retained key, where the result may be the
 	// stored answer to a request from before the state changed again.
 	StillHolds func(result T) (bool, error)
+	// Describe replaces the message of a failure that must not be printed as
+	// it is. Nil prints the failure itself.
+	Describe func(err error) string
 }
+
+// describedFailure prints a message of its own and keeps the cause, which
+// decides whether the outcome of the request is known.
+type describedFailure struct {
+	message string
+	cause   error
+}
+
+func (e *describedFailure) Error() string { return e.message }
+func (e *describedFailure) Unwrap() error { return e.cause }
 
 // sendRepeatableMutation sends the mutation as a pending attempt and reports
 // failures. A nonzero code is the command's exit code.
@@ -50,6 +63,9 @@ func sendRepeatableMutation[T any](
 		raw, requestErr := client.doJSON(mutation.Method, mutation.Path, mutation.Body, attempt.Key, out)
 		finishErr := attempt.Finish(requestErr)
 		if requestErr != nil {
+			if mutation.Describe != nil {
+				requestErr = &describedFailure{message: mutation.Describe(requestErr), cause: requestErr}
+			}
 			writeMutationFailure(stderr, mutation.Command, requestErr, attempt.Key)
 		}
 		if finishErr != nil {

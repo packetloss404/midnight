@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -31,6 +32,8 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+const submittedVariableValue = "value-that-must-stay-secret"
+
 // repeatableCommand is one command line and the API it talks to.
 type repeatableCommand struct {
 	name     string
@@ -46,6 +49,16 @@ type repeatableCommand struct {
 	listsFirst bool
 	// stateless marks commands whose result nothing else can undo.
 	stateless bool
+}
+
+func repeatableCommandNamed(t *testing.T, name string) repeatableCommand {
+	t.Helper()
+	commands := repeatableCommands()
+	index := slices.IndexFunc(commands, func(command repeatableCommand) bool { return command.name == name })
+	if index < 0 {
+		t.Fatalf("no command named %q", name)
+	}
+	return commands[index]
 }
 
 func repeatableCommands() []repeatableCommand {
@@ -107,7 +120,60 @@ func repeatableCommands() []repeatableCommand {
 		t.Setenv(cliconfig.EnvBearerToken, "test-token")
 	}
 
+	const variables = api + "/services/svc_1/environments/env_1/variables"
+	variable := func(id string) any {
+		return map[string]any{
+			"id": id, "name": "API_TOKEN", "scope": "secret", "version": 1,
+			"workspace_id": "wrk_1", "project_id": "prj_1", "environment_id": "env_1", "service_id": "svc_1",
+			"length_bucket": "17-64", "value_kind": "literal",
+		}
+	}
+	readVariables := func(_, current string) any {
+		if current == "" {
+			return []any{}
+		}
+		return []any{variable(current)}
+	}
+
 	return []repeatableCommand{
+		{
+			name: "up", setup: func(t *testing.T, apiBase string) {
+				token(t, apiBase)
+				if err := os.WriteFile("main.go", []byte("package main\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			run:    command(runUp, "--detach"),
+			method: http.MethodPost, path: api + "/services/svc_1/up",
+			document: func(id string) any {
+				return map[string]any{
+					"deployment_id": id, "operation_id": "op_" + id,
+					"operation": map[string]any{"id": "op_" + id, "state": "QUEUED"},
+				}
+			},
+			read: func(path, current string) any {
+				if path != api+"/services/svc_1/deployments" {
+					return nil
+				}
+				deployment := map[string]any{"id": "dpl_other", "environment_id": "env_1", "runtime_desired_state": "running"}
+				if current != "" {
+					deployment["id"] = current
+				}
+				return map[string]any{"items": []any{deployment}}
+			},
+		},
+		{
+			name: "variable set", setup: setVariableHumanSession,
+			run: command(runVariableSet, "--environment-id", "env_1", "--service-id", "svc_1",
+				"--value", submittedVariableValue, "API_TOKEN"),
+			method: http.MethodPost, path: variables, document: variable, read: readVariables,
+		},
+		{
+			name: "variable set with recovery credentials", setup: setVariableOperatorRecovery,
+			run: command(runVariableSet, "--project-id", "prj_1", "--environment-id", "env_1", "--service-id", "svc_1",
+				"--value", submittedVariableValue, "API_TOKEN"),
+			method: http.MethodPost, path: api + "/variables", document: variable, read: readVariables,
+		},
 		{
 			name: "service create", setup: token,
 			run:    command(runServiceCreate, "--project-id", "prj_1", "web"),
@@ -375,7 +441,7 @@ func TestRepeatableMutationKeepsItsKeyOnlyWhileTheOutcomeIsUnknown(t *testing.T)
 		{"server error", respond(http.StatusInternalServerError, `{"error":{"code":"INTERNAL_ERROR","message":"failed"}}`), false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			server := startReplayingServer(t, repeatableCommands()[0])
+			server := startReplayingServer(t, repeatableCommandNamed(t, "service create"))
 			server.failNext(test.respond, true)
 			server.mustRun(t, 1)
 			server.mustRun(t, 0)
@@ -388,15 +454,80 @@ func TestRepeatableMutationKeepsItsKeyOnlyWhileTheOutcomeIsUnknown(t *testing.T)
 }
 
 func TestRetainedKeyResultStandsWhenItCannotBeChecked(t *testing.T) {
-	command := repeatableCommands()[0]
-	command.read = nil
-	server := startReplayingServer(t, command)
-	server.failNext(dropConnection, false)
-	server.mustRun(t, 1)
-	if stderr := server.mustRun(t, 0); !strings.Contains(stderr, "could not check") {
-		t.Fatalf("stderr=%q, want a note about the missing check", stderr)
+	for _, name := range []string{"service create", "variable set", "up"} {
+		t.Run(name, func(t *testing.T) {
+			command := repeatableCommandNamed(t, name)
+			command.read = nil
+			server := startReplayingServer(t, command)
+			server.failNext(dropConnection, false)
+			server.mustRun(t, 1)
+			if stderr := server.mustRun(t, 0); !strings.Contains(stderr, "could not check") {
+				t.Fatalf("stderr=%q, want a note about the missing check", stderr)
+			}
+			if _, effects := server.seen(); effects != 1 {
+				t.Fatalf("effects=%d, want 1", effects)
+			}
+		})
 	}
-	if _, effects := server.seen(); effects != 1 {
-		t.Fatalf("effects=%d, want 1", effects)
+}
+
+// A stopped deployment is still the newest one, so its age alone does not show
+// that the kept result is outdated.
+func TestRetainedUpKeyIsNotReplayedAfterTheDeploymentStopped(t *testing.T) {
+	for _, state := range []string{"stopped", "removed"} {
+		t.Run(state, func(t *testing.T) {
+			command := repeatableCommandNamed(t, "up")
+			command.read = func(_, current string) any {
+				return map[string]any{"items": []any{map[string]any{
+					"id": current, "environment_id": "env_1", "runtime_desired_state": state,
+				}}}
+			}
+			server := startReplayingServer(t, command)
+			server.failNext(dropConnection, false)
+			server.mustRun(t, 1)
+			server.mustRun(t, 0)
+			if keys, effects := server.seen(); effects != 2 {
+				t.Fatalf("up reported a deployment that no longer runs; keys=%q", keys)
+			}
+		})
+	}
+}
+
+func TestVariableSetNeitherStoresNorPrintsItsValue(t *testing.T) {
+	echo := func(w http.ResponseWriter) {
+		http.Error(w, "upstream failed for "+submittedVariableValue, http.StatusBadGateway)
+	}
+	for _, name := range []string{"variable set", "variable set with recovery credentials"} {
+		for failure, respond := range map[string]func(http.ResponseWriter){"lost response": dropConnection, "echoed value": echo} {
+			t.Run(name+"/"+failure, func(t *testing.T) {
+				server := startReplayingServer(t, repeatableCommandNamed(t, name))
+				server.failNext(respond, false)
+				var stdout, stderr bytes.Buffer
+				if code := server.command.run(&stdout, &stderr); code != 1 {
+					t.Fatalf("exit=%d stderr=%q", code, stderr.String())
+				}
+				if output := stdout.String() + stderr.String(); strings.Contains(output, submittedVariableValue) {
+					t.Fatalf("output contains the value: %q", output)
+				}
+				journal := os.Getenv(mutationJournalDirEnv)
+				records, err := os.ReadDir(journal)
+				if err != nil || len(records) == 0 {
+					t.Fatalf("records=%v err=%v, want the pending attempt", records, err)
+				}
+				for _, record := range records {
+					content, err := os.ReadFile(filepath.Join(journal, record.Name()))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if strings.Contains(record.Name()+string(content), submittedVariableValue) {
+						t.Fatalf("record %s contains the value", record.Name())
+					}
+					keys, _ := server.seen()
+					if got := strings.TrimSpace(string(content)); got != keys[0] {
+						t.Fatalf("record content=%q, want only the key %q", got, keys[0])
+					}
+				}
+			})
+		}
 	}
 }

@@ -201,76 +201,15 @@ func runUp(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "midnight up: prepared archive is empty")
 		return 1
 	}
-	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
-		fmt.Fprintf(stderr, "midnight up: %s\n", err)
-		return 1
-	}
 	fmt.Fprintf(progress, "midnight up: %d files, %s gzipped, uploading...\n", stats.Files, humanBytes(stats.BytesGzipped))
 
-	idempotencyKey := *f.explicitIdempotencyKey
-	archiveDigest := fmt.Sprintf("sha256:%x", archiveHasher.Sum(nil))
-	if !idempotencyKeySupplied {
-		idempotencyKey = deterministicUpIdempotencyKey(
-			archiveHasher.Sum(nil),
-			serviceID,
-			environmentID,
-			commitMessage,
-		)
+	upload := upUpload{
+		base: base, token: token, serviceID: serviceID, environmentID: environmentID,
+		commitMessage: commitMessage, archive: tmp, size: stats.BytesGzipped,
+		digest: fmt.Sprintf("sha256:%x", archiveHasher.Sum(nil)),
 	}
-
-	uploadCtx, cancelUpload := context.WithTimeout(context.Background(), upUploadTimeout)
-	defer cancelUpload()
-	req, err := http.NewRequestWithContext(
-		uploadCtx,
-		http.MethodPost,
-		base+"/api/v1alpha/services/"+url.PathEscape(serviceID)+"/up",
-		tmp,
-	)
-	if err != nil {
-		fmt.Fprintf(stderr, "midnight up: %s\n", err)
-		return 1
-	}
-	req.Header.Set("Content-Type", "application/gzip")
-	req.Header.Set("Idempotency-Key", idempotencyKey)
-	req.Header.Set("X-Midnight-Archive-Digest", archiveDigest)
-	// Let the server finish authentication and target preflight before the
-	// transport sends a potentially large archive. Go's server emits
-	// 100 Continue only when the accepted handler first reads the body.
-	req.Header.Set("Expect", "100-continue")
-	if strings.TrimSpace(token) != "" {
-		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(token))
-	}
-	if commitMessage != "" {
-		req.Header.Set("X-Midnight-Commit-Message", commitMessage)
-	}
-	req.Header.Set("X-Midnight-Environment", environmentID)
-	req.ContentLength = stats.BytesGzipped
-
-	httpClient := upNoRedirectHTTPClient(upUploadTimeout)
-	res, body, err := executeCLIRequest(httpClient, req, maxUpResponseBytes)
-	if err != nil {
-		var tooLarge *cliResponseTooLargeError
-		if errors.As(err, &tooLarge) {
-			fmt.Fprintf(stderr, "midnight up: server response exceeds %d bytes\n", maxUpResponseBytes)
-			return 1
-		}
-		fmt.Fprintf(stderr, "midnight up: %s\n", err)
-		return 1
-	}
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		detail := safeHTTPText(redactUpCredential(strings.TrimSpace(string(body)), token))
-		retryHint := upRetryAfterHint(res)
-		if detail == "" {
-			fmt.Fprintf(stderr, "midnight up: %s%s\n", res.Status, retryHint)
-		} else {
-			fmt.Fprintf(stderr, "midnight up: %s%s: %s\n", res.Status, retryHint, detail)
-		}
-		return 1
-	}
-
-	operationID, deploymentID, err := decodeUpAcceptedResponse(body, token)
-	if err != nil {
-		fmt.Fprintf(stderr, "midnight up: invalid accepted response envelope: %s\n", err)
+	operationID, deploymentID, ok := upload.deploy(*f.explicitIdempotencyKey, stderr)
+	if !ok {
 		return 1
 	}
 	fmt.Fprintf(progress, "midnight up: queued operation %s\n", operationID)
@@ -296,6 +235,119 @@ func runUp(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	return exit
+}
+
+// upUpload is one prepared archive and the place it is deployed to.
+type upUpload struct {
+	base, token              string
+	serviceID, environmentID string
+	commitMessage            string
+	archive                  io.ReaderAt
+	size                     int64
+	digest                   string
+}
+
+func (u upUpload) path() string {
+	return "/api/v1alpha/services/" + url.PathEscape(u.serviceID) + "/up"
+}
+
+// deploy sends the archive as a pending attempt, so that running `midnight up`
+// again with unchanged files starts a new deployment while a retry after a
+// lost response does not. It reports failures itself.
+func (u upUpload) deploy(explicitKey string, stderr io.Writer) (operationID, deploymentID string, ok bool) {
+	intent := map[string]string{
+		"archive_digest": u.digest, "environment_id": u.environmentID, "commit_message": u.commitMessage,
+	}
+	for resent := false; ; resent = true {
+		attempt, err := beginPendingMutationAttempt(explicitKey, u.token, "up", http.MethodPost, u.path(), intent)
+		if err != nil {
+			fmt.Fprintf(stderr, "midnight up: prepare retry-safe request: %s\n", err)
+			return "", "", false
+		}
+		operationID, deploymentID, err = u.send(attempt.Key)
+		finishErr := attempt.Finish(err)
+		if err != nil {
+			writeMutationFailure(stderr, "up", err, attempt.Key)
+		}
+		if finishErr != nil {
+			fmt.Fprintf(stderr, "midnight up: %s\n", finishErr)
+		}
+		if err != nil || finishErr != nil {
+			return "", "", false
+		}
+		if attempt.resumed && !resent {
+			// The kept key may belong to a deployment that was replaced or
+			// stopped since. Its operation would report an old success.
+			current, err := u.isCurrentDeployment(deploymentID)
+			if err != nil {
+				fmt.Fprintf(stderr, "midnight up: could not check whether the earlier deployment is still current: %s\n",
+					redactUpCredential(err.Error(), u.token))
+			} else if !current {
+				continue // The key is cleared, so this starts a new deployment.
+			}
+		}
+		return operationID, deploymentID, true
+	}
+}
+
+// isCurrentDeployment reports whether the deployment is the newest one and was
+// neither stopped nor removed.
+func (u upUpload) isCurrentDeployment(deploymentID string) (bool, error) {
+	deployments, err := listServiceDeployments(u.base, u.token, u.serviceID, u.environmentID)
+	if err != nil || len(deployments) == 0 {
+		return false, err
+	}
+	newest := deployments[0] // The server lists the newest first.
+	return newest.canonicalID() == deploymentID &&
+		newest.RuntimeState != "stopped" && newest.RuntimeState != "removed", nil
+}
+
+// send uploads the archive once. Its errors are safe to print.
+func (u upUpload) send(key string) (operationID, deploymentID string, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), upUploadTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(
+		ctx, http.MethodPost, u.base+u.path(), io.NewSectionReader(u.archive, 0, u.size),
+	)
+	if err != nil {
+		return "", "", err
+	}
+	req.Header.Set("Content-Type", "application/gzip")
+	req.Header.Set("Idempotency-Key", key)
+	req.Header.Set("X-Midnight-Archive-Digest", u.digest)
+	// Let the server finish authentication and target preflight before the
+	// transport sends a potentially large archive. Go's server emits
+	// 100 Continue only when the accepted handler first reads the body.
+	req.Header.Set("Expect", "100-continue")
+	if strings.TrimSpace(u.token) != "" {
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(u.token))
+	}
+	if u.commitMessage != "" {
+		req.Header.Set("X-Midnight-Commit-Message", u.commitMessage)
+	}
+	req.Header.Set("X-Midnight-Environment", u.environmentID)
+	req.ContentLength = u.size
+
+	res, body, err := executeCLIRequest(upNoRedirectHTTPClient(upUploadTimeout), req, maxUpResponseBytes)
+	if err != nil {
+		var tooLarge *cliResponseTooLargeError
+		if errors.As(err, &tooLarge) {
+			err = &describedFailure{message: fmt.Sprintf("server response exceeds %d bytes", maxUpResponseBytes), cause: err}
+		}
+		return "", "", err
+	}
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		message := res.Status + upRetryAfterHint(res)
+		if detail := safeHTTPText(redactUpCredential(strings.TrimSpace(string(body)), u.token)); detail != "" {
+			message += ": " + detail
+		}
+		return "", "", &describedFailure{message: message, cause: apiStatusError(http.MethodPost, u.path(), res.Status, body)}
+	}
+	operationID, deploymentID, err = decodeUpAcceptedResponse(body, u.token)
+	if err != nil {
+		return "", "", fmt.Errorf("invalid accepted response envelope: %w", err)
+	}
+	return operationID, deploymentID, nil
 }
 
 // upResult is `midnight up`'s machine-readable result. Its fields are
@@ -352,7 +404,7 @@ func defineUpFlags(fs *flag.FlagSet) upFlags {
 		envOverride:            cliEnvironmentIDFlag(fs, "override the linked environment id"),
 		detach:                 fs.Bool("detach", false, "exit after the deploy is queued instead of streaming events"),
 		message:                fs.String("message", "", "commit-style message attached to the deploy"),
-		explicitIdempotencyKey: fs.String("idempotency-key", "", "opaque retry key (generated deterministically from the upload intent when omitted)"),
+		explicitIdempotencyKey: cliIdempotencyKeyFlag(fs, "stable retry key (a pending attempt is reused when omitted)"),
 	}
 }
 
@@ -460,27 +512,6 @@ func validateUpRequestValue(name, value string, required bool, maxBytes int) err
 		}
 	}
 	return nil
-}
-
-func deterministicUpIdempotencyKey(
-	archiveDigest []byte,
-	serviceID,
-	environmentID,
-	commitMessage string,
-) string {
-	hasher := sha256.New()
-	for _, component := range []string{
-		"midnight-up-intent-v1",
-		fmt.Sprintf("%x", archiveDigest),
-		serviceID,
-		environmentID,
-		commitMessage,
-	} {
-		_, _ = fmt.Fprintf(hasher, "%d:", len(component))
-		_, _ = io.WriteString(hasher, component)
-		_, _ = hasher.Write([]byte{0})
-	}
-	return fmt.Sprintf("midnight-up-v1-%x", hasher.Sum(nil))
 }
 
 func upNoRedirectHTTPClient(timeout time.Duration) *http.Client {

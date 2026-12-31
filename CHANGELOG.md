@@ -69,6 +69,14 @@ package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
   same request, and so does one after an error from a proxy in front of the
   server. See
   [repeating a command](cmd/midnight/README.md#repeating-a-command).
+- `midnight up` starts a new deployment every time, even if no file changed.
+  For 24 hours, a repeat with the same files used to report the earlier
+  deployment, including after a rollback, a stop or a failed deployment. A
+  script that relied on this must now pass its own `--idempotency-key`.
+  `midnight variable set` works again after `midnight variable delete`. Setting
+  a variable that still exists now fails with `409 RESOURCE_CONFLICT` instead of
+  repeating the old success. For both commands, a retry after a lost connection
+  still counts as the same request.
 - Signed-in users can create a service with the slug of a deleted one again. The
   server looked for the slug among deleted services too and refused with
   `409 RESOURCE_CONFLICT`. Requests with an operator token were not affected.
