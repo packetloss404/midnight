@@ -273,6 +273,17 @@ func (s *actionStack) apply(result api.DeploymentActionResult) error {
 	return err
 }
 
+func (s *actionStack) deleteService(service string) error {
+	s.t.Helper()
+	resources := api.NewPostgresResourceStore(s.pool)
+	current, err := resources.GetService(s.ctx, orailtypes.ID("svc_"+service))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	_, err = resources.DeleteServiceCAS(s.ctx, current.ID, current.ResourceVersion)
+	return err
+}
+
 func (s *actionStack) must(deploymentID string, action deploy.RuntimeAction) {
 	s.t.Helper()
 	if err := s.run(deploymentID, action); err != nil {
@@ -611,6 +622,56 @@ func TestAFailedStopCanBeRequestedAgain(t *testing.T) {
 	}
 }
 
+// A failed restart can leave the container running. Stop has to work then, and
+// the service must not be deleted before it did.
+func TestAFailedRestartOfAStoppedDeploymentCanBeStopped(t *testing.T) {
+	t.Parallel()
+	s := newActionStack(t)
+	id := s.deployment("web", "web")
+	s.host.set(id, true)
+	s.must(id, deploy.RuntimeActionStop)
+	s.expectState("after the stop", id, "stopped/stopped")
+
+	s.host.fail(nil, errors.New("timed out"), nil)
+	if err := s.run(id, deploy.RuntimeActionRestart); err == nil {
+		t.Fatal("the failed restart reported success")
+	}
+	s.host.fail(nil, nil, nil)
+	s.host.set(id, true) // the container came up all the same
+	s.expectState("after the failed restart", id, "stopped/unknown")
+	if err := s.deleteService("web"); !errors.Is(err, api.ErrServiceDeleteRunning) {
+		t.Fatalf("delete after a failed restart: %v, want ErrServiceDeleteRunning", err)
+	}
+
+	s.must(id, deploy.RuntimeActionStop)
+	if s.host.isRunning(id) {
+		t.Fatal("the container still runs after the stop succeeded")
+	}
+	if err := s.deleteService("web"); err != nil {
+		t.Fatalf("delete after a confirmed stop: %v", err)
+	}
+}
+
+func TestAServiceWhoseStopFailedCannotBeDeleted(t *testing.T) {
+	t.Parallel()
+	s := newActionStack(t)
+	id := s.deployment("web", "web")
+	s.host.set(id, true)
+	s.host.fail(errors.New("host is unreachable"), nil, nil)
+	if err := s.run(id, deploy.RuntimeActionStop); err == nil {
+		t.Fatal("the failed stop reported success")
+	}
+	s.host.fail(nil, nil, nil)
+	if err := s.deleteService("web"); !errors.Is(err, api.ErrServiceDeleteRunning) {
+		t.Fatalf("delete after a failed stop: %v, want ErrServiceDeleteRunning", err)
+	}
+	// Removing the deployment also settles it.
+	s.must(id, deploy.RuntimeActionRemove)
+	if err := s.deleteService("web"); err != nil {
+		t.Fatalf("delete after a remove: %v", err)
+	}
+}
+
 func TestCronRetryWaitsForItsDelay(t *testing.T) {
 	t.Parallel()
 	s := newActionStack(t)
@@ -862,15 +923,7 @@ func TestRemovingDeploymentReleasesItsVolume(t *testing.T) {
 func TestDeletingServiceWithVolumeFollowsTheConfirmedStop(t *testing.T) {
 	t.Parallel()
 	s := newActionStack(t)
-	resources := api.NewPostgresResourceStore(s.pool)
-	remove := func(service string) error {
-		current, err := resources.GetService(s.ctx, orailtypes.ID("svc_"+service))
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = resources.DeleteServiceCAS(s.ctx, current.ID, current.ResourceVersion)
-		return err
-	}
+	remove := s.deleteService
 
 	stopped, stoppedVolume := s.volumeDeployment("stopped", "stopped")
 	if err := remove("stopped"); !errors.Is(err, api.ErrServiceDeleteRunning) {
@@ -896,8 +949,8 @@ func TestDeletingServiceWithVolumeFollowsTheConfirmedStop(t *testing.T) {
 		t.Fatal("the failed stop reported success")
 	}
 	s.host.fail(nil, nil, nil)
-	if err := remove("failed"); !errors.Is(err, api.ErrServiceDeleteBlocked) {
-		t.Fatalf("delete after a failed stop: %v, want ErrServiceDeleteBlocked", err)
+	if err := remove("failed"); !errors.Is(err, api.ErrServiceDeleteRunning) {
+		t.Fatalf("delete after a failed stop: %v, want ErrServiceDeleteRunning", err)
 	}
 	s.expectLease("after the refused delete", failedVolume, "attached:active")
 	s.must(failed, deploy.RuntimeActionRemove)
@@ -913,8 +966,8 @@ func TestDeletingServiceWithVolumeFollowsTheConfirmedStop(t *testing.T) {
 		t.Fatal("the failed restart reported success")
 	}
 	s.host.fail(nil, nil, nil)
-	if err := remove("unsure"); !errors.Is(err, api.ErrServiceDeleteBlocked) {
-		t.Fatalf("delete after a failed restart: %v, want ErrServiceDeleteBlocked", err)
+	if err := remove("unsure"); !errors.Is(err, api.ErrServiceDeleteRunning) {
+		t.Fatalf("delete after a failed restart: %v, want ErrServiceDeleteRunning", err)
 	}
 
 	// A promotion marks the replaced deployment stopped before its container

@@ -1286,6 +1286,12 @@ type deployJobExecutor interface {
 	Execute(ctx context.Context, job queue.Job) (deploy.ExecutionOutcome, error)
 }
 
+// promotedDeployFinisher completes a deploy job whose deployment is already
+// active.
+type promotedDeployFinisher interface {
+	FinishPromoted(ctx context.Context, job queue.Job) (deploy.ExecutionOutcome, error)
+}
+
 // multiplexDeployExecutor routes by the versioned queue payload rather than
 // by a mutable job attribute. This lets both immutable image replays and
 // runtime-control actions use the durable deploy queue without widening the
@@ -1481,6 +1487,14 @@ func (e multiplexDeployExecutor) Execute(ctx context.Context, job queue.Job) (de
 	return e.deploy.Execute(ctx, job)
 }
 
+func (e multiplexDeployExecutor) FinishPromoted(ctx context.Context, job queue.Job) (deploy.ExecutionOutcome, error) {
+	finisher, ok := e.deploy.(promotedDeployFinisher)
+	if !ok {
+		return deploy.ExecutionOutcome{}, errors.New("worker deploy executor cannot finish a promoted deployment")
+	}
+	return finisher.FinishPromoted(ctx, job)
+}
+
 func processLeasedDeployJob(ctx context.Context, store queue.Store, job queue.Job, leaseTTL time.Duration, executor deployJobExecutor, deploymentStore api.DeploymentStore) (deploy.ExecutionOutcome, error) {
 	return processLeasedDeployJobSerialized(ctx, store, job, leaseTTL, executor, deploymentStore, nil)
 }
@@ -1510,19 +1524,25 @@ func processLeasedDeployJobSerialized(ctx context.Context, store queue.Store, jo
 			return deploy.ExecutionOutcome{}, execCtx.Err()
 		}
 	}
-	if err := prepareCanonicalDeployment(execCtx, deploymentStore, job); err != nil {
+	promoted, err := prepareCanonicalDeployment(execCtx, deploymentStore, job)
+	if err != nil {
 		_ = stopHeartbeat()
 		if failErr := store.Fail(ctx, job.ID, job.LeaseID, string(failurecodes.ReconcileStepFailed)); failErr != nil {
 			return deploy.ExecutionOutcome{}, errors.Join(err, failErr)
 		}
 		return deploy.ExecutionOutcome{}, err
 	}
-	outcome, err := executor.Execute(execCtx, job)
+	var outcome deploy.ExecutionOutcome
+	if promoted {
+		outcome, err = finishPromotedDeployment(execCtx, executor, job)
+	} else {
+		outcome, err = executor.Execute(execCtx, job)
+	}
 	heartbeatErr := stopHeartbeat()
 	// Success is committed by the executor's canonical-commit boundary before
 	// it drains prior replicas. Reconciliation records only failures; it must
 	// never re-promote or silently ignore a successful CAS.
-	if err != nil {
+	if err != nil && !promoted {
 		reconcileCanonicalDeployment(ctx, deploymentStore, outcome)
 	}
 	if err != nil {
@@ -1541,26 +1561,44 @@ func processLeasedDeployJobSerialized(ctx context.Context, store queue.Store, jo
 	return outcome, heartbeatErr
 }
 
-func prepareCanonicalDeployment(ctx context.Context, store api.DeploymentStore, job queue.Job) error {
+// prepareCanonicalDeployment reports promoted when an earlier attempt already
+// activated the deployment. That attempt ended before it completed the job, for
+// example because the worker died, so the replaced deployment may still run.
+func prepareCanonicalDeployment(ctx context.Context, store api.DeploymentStore, job queue.Job) (promoted bool, err error) {
 	if store == nil || deploy.IsDeploymentActionJob(job.Payload) {
-		return nil
+		return false, nil
 	}
 	payload, _, err := deploy.DecodeDeployJobPayload(job.Payload)
 	if err != nil {
-		return err
+		return false, err
 	}
 	record, err := store.GetDeploymentByOperation(ctx, payload.OperationID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	switch record.State {
 	case deploy.DeploymentQueued, deploy.DeploymentBuilding:
-		return store.MarkDeploymentDeploying(ctx, record.ID, record.State)
+		return false, store.MarkDeploymentDeploying(ctx, record.ID, record.State)
 	case deploy.DeploymentDeploying:
-		return nil
+		return false, nil
+	case deploy.DeploymentActive, deploy.DeploymentSuperseded:
+		return true, nil
 	default:
-		return fmt.Errorf("canonical deployment %s is %s, cannot execute", record.ID, record.State)
+		return false, fmt.Errorf("canonical deployment %s is %s, cannot execute", record.ID, record.State)
 	}
+}
+
+func finishPromotedDeployment(ctx context.Context, executor deployJobExecutor, job queue.Job) (deploy.ExecutionOutcome, error) {
+	finisher, ok := executor.(promotedDeployFinisher)
+	if !ok {
+		return deploy.ExecutionOutcome{}, errors.New("worker deploy executor cannot finish a promoted deployment")
+	}
+	outcome, err := finisher.FinishPromoted(ctx, job)
+	if errors.Is(err, api.ErrOperationInvalidTransition) {
+		// The earlier attempt also recorded the result of the operation.
+		return outcome, nil
+	}
+	return outcome, err
 }
 
 func processOneDeployJob(ctx context.Context, store queue.Store, workerID string, leaseTTL time.Duration, now time.Time, executor deployJobExecutor, deploymentStore api.DeploymentStore) (bool, error) {

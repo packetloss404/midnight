@@ -101,7 +101,11 @@ limits the container was created with; a change needs a deployment.
 
 Snapshots are verified by hashing the decoded config again. The two fields are
 therefore left out of the snapshot JSON when they are zero; writing them as zero
-would invalidate every snapshot created before this migration. A binary from
-before this change cannot verify the snapshot of a deployment that has a limit.
-After a rollback, clear the limits and redeploy, or restore the matching
-database backup.
+would invalidate every snapshot created before this migration.
+
+A binary from before this change cannot verify the snapshot of a deployment that
+has a limit, and it cannot clear the limits, because it does not know the two
+columns. Redeploy and rollback copy that snapshot and fail too. After going back
+to such a binary, start a new deployment, which has no limits, or restore the
+matching database backup. The cron scheduler of that binary compares only the
+stored hash, so it runs cron jobs that have limits without them.

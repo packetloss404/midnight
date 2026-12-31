@@ -167,6 +167,30 @@ package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
   later deployment of the service.
 - Containers of a deleted service no longer make every log collection pass
   report an error.
+- A service whose restart failed can be stopped, and it can only be deleted once
+  the stop is confirmed. The stop used to be refused as already stopped, and a
+  service without a volume could be deleted while its container kept running.
+- A worker that crashes right after it activated a deployment stops the replaced
+  containers when it starts again. They used to keep running, and the deploy
+  operation never finished.
+- An environment without domains no longer makes the worker log a routing error
+  every 15 seconds. This happened after its last domain was deleted.
+- Pull request previews copy the settings of the current production environment
+  after it was deleted and created again. Existing previews used to keep
+  following the deleted one.
+- `midnight redeploy`, `rollback`, `restart`, `stop` and `remove` check whether
+  the old result still applies when they are repeated after a lost connection.
+  They used to report it even if the deployment had changed since.
+  `service delete` and `environment delete` succeed if the lost request already
+  deleted the resource, instead of failing with `404`. Repeating a command with
+  the `--idempotency-key` from the error message no longer makes the next run of
+  that command report the old result.
+- The CPU limit in the console accepts `.5`. If the old value was selected and
+  typed over, it became 5 cores. The review of pending changes shows the CPU and
+  memory limits.
+- The documentation no longer says that `redeploy` applies changed settings. It
+  replays a deployment with the settings it was created with. The advice for
+  `VOLUME_ATTACHED` and `CRON_RUN_STOPPED` now names the step that helps.
 - Changeset, operation group and GitHub source reads retry transient
   PostgreSQL conflicts while rechecking the human session and permissions.
   Changeset views report configuration read failures.

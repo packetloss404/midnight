@@ -88,7 +88,7 @@ midnight service github link \
 
       <DocsSection id="lifecycle" eyebrow="RELEASE STATE" title="Operate through new, auditable work.">
         <DefinitionGrid items={[
-          { term: "redeploy", code: true, detail: "Replay the selected immutable image with the currently admitted service configuration." },
+          { term: "redeploy", code: true, detail: "Replay the selected deployment: the same immutable image and the configuration it was created with. Changed settings need a new deployment." },
           { term: "rollback --previous", code: true, detail: "Create a new release from the preceding known deployment without erasing history." },
           { term: "restart", code: true, detail: "Queue a runtime restart for the linked service and environment." },
           { term: "stop", code: true, detail: "Queue the supported stop action while retaining deployment history." },

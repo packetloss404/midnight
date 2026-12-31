@@ -688,21 +688,6 @@ func (e Executor) Execute(ctx context.Context, job queue.Job) (ExecutionOutcome,
 		}
 		emit(DeployStepPredeploy, DeployStepStateSucceeded, "", "", nil)
 	}
-	// drainPrevious stops the replaced deployment once the new one is active.
-	// From then on that is cleanup work: a failure is recorded for telemetry,
-	// but must not fail the operation or touch the new deployment.
-	drainPrevious := func(release func() error) {
-		emit(DeployStepDrainPrevious, DeployStepStateStarted, "", "", nil)
-		err := drainDeploymentInstances(ctx, sched, e.Runtime, payload.PreviousActive.DeploymentID, payload.PreviousActive.InstanceID, drainGrace)
-		if err == nil && release != nil {
-			err = release()
-		}
-		if err != nil {
-			emit(DeployStepDrainPrevious, DeployStepStateFailed, failurecodes.ReconcileStepFailed, "drain previous pending retry: "+err.Error(), nil)
-			return
-		}
-		emit(DeployStepDrainPrevious, DeployStepStateSucceeded, "", "", nil)
-	}
 	if effectiveConfig.RuntimeKind == serviceconfig.RuntimeKindCron {
 		if e.Cron == nil {
 			return fail(DeployStepSchedule, failurecodes.NotImplemented, "cron runtime is not configured", errors.New("cron runtime is not configured"), nil)
@@ -733,14 +718,7 @@ func (e Executor) Execute(ctx context.Context, job queue.Job) (ExecutionOutcome,
 		if hasPreviousActive(payload.PreviousActive) {
 			// The service may have been an ordinary one or a worker until now. A
 			// previous cron deployment has no container to drain.
-			drainPrevious(func() error {
-				if e.Volumes == nil {
-					return nil
-				}
-				return e.Volumes.DetachInstance(ctx, volume.DeploymentAttachments{
-					ProjectID: candidate.ProjectID, ServiceID: candidate.ServiceID, EnvironmentID: candidate.EnvironmentID,
-				}, payload.PreviousActive.DeploymentID, payload.PreviousActive.InstanceID)
-			})
+			e.retirePrevious(ctx, sched, candidate, payload.PreviousActive, effectiveConfig.RuntimeKind, drainGrace, emit)
 		}
 		if _, err := e.Operations.Transition(ctx, opID, orailtypes.OperationSucceeded); err != nil {
 			return fail("", failurecodes.OperationInvalidTransition, err.Error(), err, nil)
@@ -1352,7 +1330,7 @@ func (e Executor) Execute(ctx context.Context, job queue.Job) (ExecutionOutcome,
 	candidatePromoted = true
 	emit(DeployStepPromote, DeployStepStateSucceeded, "", "", routeEvent)
 	if hasPreviousActive(req.PreviousActive) && !previousDrained {
-		drainPrevious(nil)
+		e.retirePrevious(ctx, sched, candidate, req.PreviousActive, effectiveConfig.RuntimeKind, drainGrace, emit)
 	}
 	plan, err := PlanCandidateActivation(req)
 	if err != nil {
@@ -1365,6 +1343,79 @@ func (e Executor) Execute(ctx context.Context, job queue.Job) (ExecutionOutcome,
 	out.Succeeded = true
 	emit(DeployStepSucceeded, DeployStepStateSucceeded, "", "", routeEvent)
 	return out, nil
+}
+
+// FinishPromoted completes a deploy job whose deployment was already activated
+// by an earlier attempt that ended before it stopped the replaced deployment.
+func (e Executor) FinishPromoted(ctx context.Context, job queue.Job) (ExecutionOutcome, error) {
+	out := ExecutionOutcome{JobID: job.ID}
+	sched := e.resolveScheduler()
+	if sched == nil || e.Operations == nil {
+		return out, ErrDeployExecutorNotReady
+	}
+	payload, candidate, err := DecodeDeployJobPayload(job.Payload)
+	out.OperationID = payload.OperationID
+	if err != nil {
+		return out, err
+	}
+	emit := func(step DeployStep, state DeployStepState, code failurecodes.Code, reason string, route *DeployRouteEvent) {
+		e.observeDeployStep(ctx, DeployStepEvent{
+			OperationID: payload.OperationID, JobID: job.ID,
+			DeploymentID: candidate.DeploymentID, InstanceID: ReplicaInstanceID(candidate.DeploymentID, 0),
+			Step: step, State: state, FailureCode: code, FailureReason: reason, Route: route,
+		})
+	}
+	if hasPreviousActive(payload.PreviousActive) {
+		config := serviceconfig.Default(candidate.ProjectID, candidate.ServiceID, candidate.EnvironmentID)
+		if e.Configuration != nil {
+			snapshot, err := e.Configuration.ResolveDeployment(
+				ctx, candidate.DeploymentID, candidate.ProjectID, candidate.EnvironmentID, candidate.ServiceID,
+			)
+			if err != nil {
+				return out, fmt.Errorf("deployment config resolution failed: %w", err)
+			}
+			config = snapshot.Config
+		} else if e.DrainGrace > 0 {
+			config.DrainGrace = e.DrainGrace
+		}
+		e.retirePrevious(ctx, sched, candidate, payload.PreviousActive, config.RuntimeKind, config.DrainGrace, emit)
+	}
+	if err := ctx.Err(); err != nil {
+		return out, err
+	}
+	if _, err := e.Operations.Transition(ctx, orailtypes.ID(payload.OperationID), orailtypes.OperationSucceeded); err != nil {
+		return out, err
+	}
+	out.Succeeded = true
+	emit(DeployStepSucceeded, DeployStepStateSucceeded, "", "", nil)
+	return out, nil
+}
+
+// retirePrevious stops the replaced deployment once the new one is active. From
+// then on that is cleanup work: a failure is recorded for telemetry, but must
+// not fail the operation or touch the new deployment. A cron deployment mounts
+// no volumes, so the replaced deployment gives its volumes back here.
+func (e Executor) retirePrevious(
+	ctx context.Context,
+	sched scheduler.Scheduler,
+	candidate runtime.ScheduleRequest,
+	previous ActiveInstanceRef,
+	runtimeKind string,
+	grace time.Duration,
+	emit func(DeployStep, DeployStepState, failurecodes.Code, string, *DeployRouteEvent),
+) {
+	emit(DeployStepDrainPrevious, DeployStepStateStarted, "", "", nil)
+	err := drainDeploymentInstances(ctx, sched, e.Runtime, previous.DeploymentID, previous.InstanceID, grace)
+	if err == nil && runtimeKind == serviceconfig.RuntimeKindCron && e.Volumes != nil {
+		err = e.Volumes.DetachInstance(ctx, volume.DeploymentAttachments{
+			ProjectID: candidate.ProjectID, ServiceID: candidate.ServiceID, EnvironmentID: candidate.EnvironmentID,
+		}, previous.DeploymentID, previous.InstanceID)
+	}
+	if err != nil {
+		emit(DeployStepDrainPrevious, DeployStepStateFailed, failurecodes.ReconcileStepFailed, "drain previous failed: "+err.Error(), nil)
+		return
+	}
+	emit(DeployStepDrainPrevious, DeployStepStateSucceeded, "", "", nil)
 }
 
 // maxReadinessFailureReasonBytes bounds the failure reason a workload's own

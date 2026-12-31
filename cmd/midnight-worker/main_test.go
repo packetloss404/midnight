@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -843,6 +844,99 @@ func TestPrivateDeployCommitsCanonicalRecordBeforePreviousDrain(t *testing.T) {
 	}
 	if len(calls) == 0 || calls[len(calls)-1] != "drain" {
 		t.Fatalf("calls = %#v, want canonical activation completed before prior drain", calls)
+	}
+}
+
+// The worker can die after the new deployment is active and before the replaced
+// one is stopped. The job is leased again then, and has to finish that part.
+func TestRetriedDeployJobStopsTheReplacedDeployment(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		state         deploy.DeploymentState // when the job is leased again
+		operationDone bool
+		wantState     deploy.DeploymentState
+		wantCalls     []string
+		wantErr       bool
+	}{
+		{name: "active", state: deploy.DeploymentActive, wantState: deploy.DeploymentActive, wantCalls: []string{"drain"}},
+		{name: "operation already recorded", state: deploy.DeploymentActive, operationDone: true, wantState: deploy.DeploymentActive, wantCalls: []string{"drain"}},
+		{name: "replaced since", state: deploy.DeploymentSuperseded, wantState: deploy.DeploymentSuperseded, wantCalls: []string{"drain"}},
+		{name: "failed", state: deploy.DeploymentFailed, wantState: deploy.DeploymentFailed, wantErr: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := context.Background()
+			canonical := api.NewMemoryDeploymentStore(nil)
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			create := func(id, operationID string) {
+				t.Helper()
+				_, err := canonical.CreateDeployment(ctx, api.DeploymentRecord{
+					ID: id, ProjectID: "prj-1", ServiceID: "api", EnvironmentID: "prod",
+					Action: deploy.ActionDeployImage, OperationID: operationID, ImageRef: workerTestImageRef(),
+				})
+				must(err)
+				must(canonical.MarkDeploymentDeploying(ctx, id, deploy.DeploymentQueued))
+			}
+			create("dep-2", "op-1")
+			if test.state == deploy.DeploymentFailed {
+				must(canonical.FailDeployment(ctx, "dep-2", deploy.DeploymentDeploying, "deploy_failed", "failed"))
+			} else {
+				must(canonical.PromoteDeployment(ctx, "dep-2", ""))
+			}
+			if test.state == deploy.DeploymentSuperseded {
+				create("dep-3", "op-3")
+				must(canonical.PromoteDeployment(ctx, "dep-3", "dep-2"))
+			}
+			operations := api.NewMemoryOperationStore()
+			_, err := operations.Create(ctx, orailtypes.Operation{ID: "op-1", Kind: "deploy", State: orailtypes.OperationQueued})
+			must(err)
+			_, err = operations.Transition(ctx, "op-1", orailtypes.OperationRunning)
+			must(err)
+			if test.operationDone {
+				_, err = operations.Transition(ctx, "op-1", orailtypes.OperationSucceeded)
+				must(err)
+			}
+
+			calls := []string{}
+			executor := multiplexDeployExecutor{deploy: deploy.Executor{
+				Runtime: &workerTestActivationRuntime{
+					calls: &calls, pull: runtime.PullVerifyResult{Image: workerTestImageRef(), Verified: true, Trusted: true},
+					target: runtime.RoutingTarget{DeploymentID: "dep-2", InstanceID: "dep-2-r0", ContainerID: "ctr-2", Ready: true},
+				},
+				Promoter:           &workerTestRoutePromoter{calls: &calls},
+				Operations:         workerOperationUpdater{store: operations},
+				CanonicalCommitter: workerCanonicalCommitter{store: canonical},
+				DrainGrace:         time.Millisecond,
+			}}
+			store := &workerQueueStore{}
+			_, err = processLeasedDeployJob(ctx, store, workerTestDeployJob(t), time.Minute, executor, canonical)
+			if (err != nil) != test.wantErr {
+				t.Fatalf("processLeasedDeployJob() error = %v, want an error: %v", err, test.wantErr)
+			}
+			if !slices.Equal(calls, test.wantCalls) {
+				t.Fatalf("runtime calls = %v, want %v", calls, test.wantCalls)
+			}
+			record, err := canonical.GetDeploymentByOperation(ctx, "op-1")
+			must(err)
+			if record.State != test.wantState {
+				t.Fatalf("deployment is %s, want %s", record.State, test.wantState)
+			}
+			if test.wantErr {
+				return
+			}
+			if store.completedJobID != "job-1" || store.failedJobID != "" {
+				t.Fatalf("queue store = %#v, want the job completed", store)
+			}
+			operation, err := operations.Get(ctx, "op-1")
+			must(err)
+			if operation.State != orailtypes.OperationSucceeded {
+				t.Fatalf("operation is %s, want succeeded", operation.State)
+			}
+		})
 	}
 }
 

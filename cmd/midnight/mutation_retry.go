@@ -11,11 +11,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"unicode"
 
+	"github.com/midnight/midnight/internal/failurecodes"
 	serveridempotency "github.com/midnight/midnight/internal/idempotency"
 )
 
@@ -92,14 +94,26 @@ func deterministicMutationIdempotencyKey(
 }
 
 // beginPendingMutationAttempt returns a persisted random key for repeatable
-// actions. An explicit key bypasses the journal and remains caller-owned.
+// actions. An explicit key remains caller-owned and is never recorded.
 func beginPendingMutationAttempt(
 	explicit, token, operation, method, path string,
 	body any,
 ) (mutationAttempt, error) {
 	if explicit != "" {
 		key, err := resolveMutationIdempotencyKey(explicit, token, operation, method, path, body)
-		return mutationAttempt{Key: key}, err
+		if err != nil {
+			return mutationAttempt{}, err
+		}
+		attempt := mutationAttempt{Key: key}
+		// After an unknown outcome the CLI suggests to pass the kept key. Its
+		// record has to go once the outcome is known. Otherwise the next run
+		// without the flag would get this result again.
+		if recordPath, err := pendingMutationRecordPath(token, operation, method, path, body); err == nil {
+			if kept, err := readPendingMutationKey(recordPath); err == nil && kept == key {
+				attempt.recordPath = recordPath
+			}
+		}
+		return attempt, nil
 	}
 	recordPath, err := pendingMutationRecordPath(token, operation, method, path, body)
 	if err != nil {
@@ -146,6 +160,25 @@ func discardPendingMutationAttempt(token, operation, method, path string, body a
 		return fmt.Errorf("clear outdated mutation attempt: %w", err)
 	}
 	return nil
+}
+
+// settlePendingDelete reports whether the resource at path is missing because
+// of an earlier delete by this user whose outcome was unknown, and forgets that
+// attempt. readErr is the failure to read the resource.
+func settlePendingDelete(readErr error, token, operation, path string) bool {
+	var failure *cliAPIStatusFailure
+	if !cliNotFound(readErr) || !errors.As(readErr, &failure) || failure.Code != string(failurecodes.ResourceNotFound) {
+		return false
+	}
+	recordPath, err := pendingMutationRecordPath(token, operation, http.MethodDelete, path, nil)
+	if err != nil {
+		return false
+	}
+	if _, err := readPendingMutationKey(recordPath); err != nil {
+		return false
+	}
+	_ = os.Remove(recordPath)
+	return true
 }
 
 func pendingMutationRecordPath(token, operation, method, path string, body any) (string, error) {

@@ -141,18 +141,19 @@ func deleteServiceInTx(
 
 // refuseServiceDeleteWhileRunning is the guard that keeps the delete from
 // stranding infrastructure. A deployment is "live" when it is still moving
-// (queued, building, deploying) or when it is the active deployment and its
-// runtime is still meant to be running. A stopped active deployment is not
-// live: the runtime action path already stopped its containers, and the row
-// only survives as the record of what ran last.
+// (queued, building, deploying) or when it is the active deployment and not
+// confirmed stopped. The stopped intent alone is no confirmation: it is
+// recorded before the containers are stopped, and stays after a failed restart.
+// A deployment confirmed stopped is not live, and the row only survives as the
+// record of what ran last.
 func refuseServiceDeleteWhileRunning(ctx context.Context, tx *pg.Tx, serviceID string) error {
 	rows, err := tx.Query(ctx, `
-		SELECT id, state, runtime_desired_state
+		SELECT id, state, runtime_desired_state, runtime_observed_state
 		FROM deployments
 		WHERE service_id=$1
 		  AND (
 		      state IN ('queued', 'building', 'deploying')
-		      OR (active AND runtime_desired_state = 'running')
+		      OR (active AND (runtime_desired_state, runtime_observed_state) <> ('stopped', 'stopped'))
 		  )
 		ORDER BY id
 		LIMIT $2`,
@@ -165,9 +166,12 @@ func refuseServiceDeleteWhileRunning(ctx context.Context, tx *pg.Tx, serviceID s
 	defer rows.Close()
 	var blocking []string
 	for rows.Next() {
-		var id, state, desired string
-		if err := rows.Scan(&id, &state, &desired); err != nil {
+		var id, state, desired, observed string
+		if err := rows.Scan(&id, &state, &desired, &observed); err != nil {
 			return fmt.Errorf("service delete live deployment scan: %w", err)
+		}
+		if desired == "stopped" && observed != "stopped" {
+			desired = "stop not confirmed"
 		}
 		blocking = append(blocking, id+" ("+state+"/"+desired+")")
 	}

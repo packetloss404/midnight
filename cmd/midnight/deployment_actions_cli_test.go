@@ -33,9 +33,10 @@ func TestPostDeploymentActionUsesDedicatedImmutableActionEndpoint(t *testing.T) 
 	defer server.Close()
 
 	var stdout bytes.Buffer
-	err := postDeploymentAction(server.URL, "token", "svc one", "dpl/one", "rollback", "safe-key", &stdout)
-	if err != nil {
-		t.Fatal(err)
+	if code := (deploymentAction{
+		apiBase: server.URL, token: "token", serviceID: "svc one", target: "dpl/one", action: "rollback",
+	}).send("safe-key", &stdout, io.Discard); code != 0 {
+		t.Fatalf("exit = %d", code)
 	}
 	if method != http.MethodPost {
 		t.Fatalf("method = %q", method)

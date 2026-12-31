@@ -34,14 +34,18 @@ The delete is refused with `SERVICE_DELETE_RUNNING` (409) when the service has
 
 - any deployment in `queued`, `building`, or `deploying` — a deploy is in
   flight; or
-- an `active` deployment whose `runtime_desired_state` is still `running` — a
-  container is serving traffic; or
+- an `active` deployment that is not confirmed stopped: its desired or observed
+  runtime state is not `stopped` — a container may be serving traffic; or
 - a `deployment_runtime_actions` row in `queued` or `running` — a stop,
   restart, or remove is mid-flight.
 
-An `active` deployment whose `runtime_desired_state` is `stopped` is **not**
-running. The runtime action path already stopped its containers; the row
-survives only as the record of what ran last, and the service can be deleted.
+An `active` deployment that is confirmed stopped is **not** running. The runtime
+action path already stopped its containers; the row survives only as the record
+of what ran last, and the service can be deleted. The desired state alone is not
+enough. It becomes `stopped` before the containers are stopped, and it stays
+`stopped` after a restart that failed, when a container may be up. Request the
+stop again, or `remove` the deployment.
+
 This is why "stop, then delete" terminates: `active` can only ever transition to
 `superseded`, so waiting for the deployment to leave `active` would make a
 successfully deployed service undeletable forever.
@@ -68,10 +72,9 @@ observed state `stopped` or `removed`. One of them is not enough. A promotion
 marks the replaced deployment stopped before its container is, and a failed
 deploy marks its instances removed even when it could not remove them.
 
-So the delete stays blocked after a stop or restart that failed, and while a
-replaced container still runs. `remove` on the deployment that holds the volume
-removes its container and releases the volume. If `remove` fails too, nothing
-is released.
+So the delete stays blocked while a replaced container still runs. `remove` on
+the deployment that holds the volume removes its container and releases the
+volume. If `remove` fails too, nothing is released.
 
 ## What the delete removes
 

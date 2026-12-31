@@ -178,6 +178,38 @@ func TestDurableRouteReconcilerDistinguishesUnchangedPrivateArtifact(t *testing.
 	}
 }
 
+// Deleting the last domain of an environment leaves a group without routes. It
+// has nothing to acknowledge or probe, so the controller must settle on it.
+func TestDurableRouteReconcilerSettlesAGroupWithoutRoutes(t *testing.T) {
+	group := durableTestGroup(true, false, DomainTLSDisabled)
+	group.Routes = nil
+	store := &fakeDurableRouteStore{groups: []DurableRouteGroup{group}}
+	publisher := &fakeRouteSetPublisher{}
+	reconciler := DurableRouteReconciler{
+		Store: store, Publisher: publisher,
+		Verifier: &HTTPTraefikPublicationVerifier{
+			TraefikAPIBaseURL: "http://127.0.0.1:1", IngressBaseURL: "http://127.0.0.1:1",
+		},
+	}
+
+	if err := reconciler.ReconcileAll(context.Background()); err != nil {
+		t.Fatalf("ReconcileAll: %v", err)
+	}
+	if len(publisher.routes) != 1 || len(publisher.routes[0]) != 0 {
+		t.Fatalf("published routes = %#v, want an empty route set", publisher.routes)
+	}
+	if len(store.recorded) != 1 || store.recorded[0].State != RouteApplyPrivate ||
+		!store.recorded[0].FilePublished || store.recorded[0].ErrorCode != "" {
+		t.Fatalf("recorded = %#v, want a settled group without an error", store.recorded)
+	}
+
+	// The withdrawn routes still have to leave the file.
+	publisher.err = errors.New("disk is full")
+	if err := reconciler.ReconcileAll(context.Background()); err == nil {
+		t.Fatal("a failed withdrawal was reported as settled")
+	}
+}
+
 func TestDurableRouteReconcilerBlocksTLSWithoutCertificateTruth(t *testing.T) {
 	store := &fakeDurableRouteStore{groups: []DurableRouteGroup{durableTestGroup(true, true, DomainTLSUnavailable)}}
 	publisher := &fakeRouteSetPublisher{}

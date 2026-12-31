@@ -51,7 +51,7 @@ export default function ConceptsPage() {
           { term: "Audit evidence", detail: "The durable record of who requested a change, what was admitted, and what followed." },
         ]} />
         <Callout title="Saving settings does not deploy" tone="operator">
-          <p>After changing service configuration or variables, start a new deployment or redeploy the current immutable image when you want the runtime to consume that desired state.</p>
+          <p>After changing service configuration or variables, start a new deployment when you want the runtime to consume that desired state. A redeploy, rollback, or restart keeps the settings of the deployment it acts on.</p>
         </Callout>
       </DocsSection>
 
@@ -62,7 +62,7 @@ export default function ConceptsPage() {
         <DefinitionGrid items={[
           { term: "Deployment", detail: "Immutable input, service/environment target, release state, and runtime evidence." },
           { term: "Operation", detail: "Queued or running work with events, logs, terminal state, and a failure reason when applicable." },
-          { term: "Redeploy", detail: "Replay an existing immutable image with current admitted configuration." },
+          { term: "Redeploy", detail: "Replay an existing deployment: the same immutable image with the configuration it was created with." },
           { term: "Rollback", detail: "Create a new release from an earlier known deployment; history remains intact." },
         ]} />
       </DocsSection>

@@ -910,18 +910,26 @@ function NumberField({
 	disabled?: boolean;
 	onChange: (value: number) => void;
 }) {
+	// The text while it is edited. Showing the number at once would turn an
+	// empty field into 0, so typing ".5" would end up as 5.
+	const [text, setText] = useState<string | null>(null);
 	return (
 		<Field label={label} hint={hint}>
 			<TextInput
 				type="number"
-				value={value}
+				value={text ?? value}
 				min={min}
 				max={max}
 				step={step}
 				disabled={disabled}
-				onChange={(event) =>
-					onChange(Number(event.currentTarget.value))
-				}
+				onChange={(event) => {
+					const input = event.currentTarget;
+					setText(input.value);
+					// The browser reports an unfinished number such as "." as
+					// an empty value.
+					if (!input.validity.badInput) onChange(Number(input.value));
+				}}
+				onBlur={() => setText(null)}
 			/>
 		</Field>
 	);

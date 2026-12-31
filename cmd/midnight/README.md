@@ -208,14 +208,24 @@ If the outcome is unknown, for example after a lost connection or an error from
 a proxy in front of the server, the CLI keeps the key and exits with an error.
 Run the same command again and it counts as the same request. If the resource
 was deleted in the meantime, most create commands send a new request instead of
-reporting the old result. `up` does the same if its deployment was replaced,
-stopped or removed.
+reporting the old result. `up`, `redeploy` and `rollback` do the same if their
+deployment was replaced, stopped or removed, and `restart`, `stop` and `remove`
+if the deployment is in another state again. If the earlier `redeploy`,
+`rollback`, `restart`, `stop` or `remove` failed, it is also sent again.
+`service delete` and `environment delete` succeed if the earlier request already
+deleted the resource.
+
+`redeploy` without `--deployment` and `rollback --previous` choose the deployment
+each time they run. If the first request took effect, the same command acts on
+another deployment, so check `midnight status` before you repeat it.
 
 A kept key is a file in `midnight/pending-mutations` in the user's cache
 directory. It holds only the random key, and its name is a hash. Set
 `MIDNIGHT_CLI_MUTATION_JOURNAL_DIR` to use another directory, for example in a
 container without a home directory. With `--idempotency-key` the CLI writes no
-file, and every use of that key within 24 hours returns the first result.
+file, and every use of that key within 24 hours returns the first result. If you
+pass a kept key, as the error message suggests, the CLI deletes its file once the
+outcome is known.
 
 These commands derive the key from the request instead: `project create`,
 `environment update`, `variable update`, `variable delete`,

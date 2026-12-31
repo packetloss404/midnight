@@ -985,7 +985,13 @@ function DiffRow({
 function stagedResourceDetail(change: Exclude<StagedChange, { kind?: "variable" }>): string {
   switch (change.kind) {
     case "runtime":
-      return `${change.op === "add" ? "create" : "update"} · ${change.runtime.runtime_kind} · ${change.runtime.replicas} replica${change.runtime.replicas === 1 ? "" : "s"}`;
+      return [
+        change.op === "add" ? "create" : "update",
+        change.runtime.runtime_kind,
+        `${change.runtime.replicas} replica${change.runtime.replicas === 1 ? "" : "s"}`,
+        `CPU ${change.runtime.cpu_limit_millicores > 0 ? `${change.runtime.cpu_limit_millicores / 1000} cores` : "unlimited"}`,
+        `memory ${change.runtime.memory_limit_mib > 0 ? `${change.runtime.memory_limit_mib} MiB` : "unlimited"}`,
+      ].join(" · ");
     case "networking":
       return change.op === "remove" ? "remove generated public domain" : "add generated public domain";
     case "storage":

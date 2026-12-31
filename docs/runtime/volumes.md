@@ -54,11 +54,14 @@ Older versions of the worker also released the volume of a stopped service every
 time they started. The volume can then be deleted or taken by another
 deployment.
 
-`restart` therefore checks every volume that the container mounts. It fails with
-`VOLUME_ATTACHED` when another deployment holds one, and with
-`RESOURCE_VALIDATION_FAILED` when one is deleted. The check runs first, so a
-refused restart leaves the containers as they were. Deploy the service again to
-start it with its current volumes.
+`restart` therefore checks every volume that the container mounts. The check
+runs first, so a refused restart leaves the containers as they were:
+
+- `VOLUME_ATTACHED`: another deployment holds a volume. Remove that deployment
+  and restart again. A new deployment is refused for the same reason, because it
+  takes over a volume only from the active deployment.
+- `RESOURCE_VALIDATION_FAILED`: a volume is deleted. Deploy the service again to
+  start it with its current volumes.
 
 The check runs a second time right before the containers start. Restarts and
 deploys of the same service also take turns, so neither starts a container

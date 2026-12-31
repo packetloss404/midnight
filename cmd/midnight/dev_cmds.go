@@ -471,24 +471,10 @@ func runRedeploy(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "midnight redeploy: no deployment to redeploy")
 		return 1
 	}
-	path := deploymentActionPath(link.ServiceID, target, "redeploy")
-	attempt, err := beginPendingMutationAttempt(
-		*explicitKey, credentials.Token, "redeploy", http.MethodPost, path, nil,
-	)
-	if err != nil {
-		fmt.Fprintf(stderr, "midnight redeploy: prepare retry-safe attempt: %s\n", err)
-		return 64
-	}
-	requestErr := postDeploymentAction(credentials.APIBase, credentials.Token, link.ServiceID, target, "redeploy", attempt.Key, stdout)
-	if finishErr := attempt.Finish(requestErr); finishErr != nil {
-		fmt.Fprintf(stderr, "midnight redeploy: %s\n", finishErr)
-		return 1
-	}
-	if requestErr != nil {
-		writeMutationFailure(stderr, "redeploy", requestErr, attempt.Key)
-		return 1
-	}
-	return 0
+	return deploymentAction{
+		apiBase: credentials.APIBase, token: credentials.Token,
+		serviceID: link.ServiceID, environmentID: environmentID, target: target, action: "redeploy",
+	}.send(*explicitKey, stdout, stderr)
 }
 
 type redeployFlags struct {
@@ -552,24 +538,10 @@ func runRollback(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "midnight rollback: could not resolve a target deployment")
 		return 1
 	}
-	path := deploymentActionPath(link.ServiceID, target, "rollback")
-	attempt, err := beginPendingMutationAttempt(
-		*explicitKey, credentials.Token, "rollback", http.MethodPost, path, nil,
-	)
-	if err != nil {
-		fmt.Fprintf(stderr, "midnight rollback: prepare retry-safe attempt: %s\n", err)
-		return 64
-	}
-	requestErr := postDeploymentAction(credentials.APIBase, credentials.Token, link.ServiceID, target, "rollback", attempt.Key, stdout)
-	if finishErr := attempt.Finish(requestErr); finishErr != nil {
-		fmt.Fprintf(stderr, "midnight rollback: %s\n", finishErr)
-		return 1
-	}
-	if requestErr != nil {
-		writeMutationFailure(stderr, "rollback", requestErr, attempt.Key)
-		return 1
-	}
-	return 0
+	return deploymentAction{
+		apiBase: credentials.APIBase, token: credentials.Token,
+		serviceID: link.ServiceID, environmentID: environmentID, target: target, action: "rollback",
+	}.send(*explicitKey, stdout, stderr)
 }
 
 type rollbackFlags struct {
@@ -632,22 +604,11 @@ func runRuntimeAction(action string, args []string, stdout, stderr io.Writer) in
 		fmt.Fprintf(stderr, "midnight %s: no deployment to act on; pass --deployment with an id from `midnight status`\n", action)
 		return 64
 	}
-	path := deploymentActionPath(link.ServiceID, target, action)
-	attempt, err := beginPendingMutationAttempt(
-		*explicitKey, credentials.Token, "runtime-"+action, http.MethodPost, path, nil,
-	)
-	if err != nil {
-		fmt.Fprintf(stderr, "midnight %s: prepare retry-safe request: %s\n", action, err)
-		return 64
-	}
-	requestErr := postDeploymentAction(credentials.APIBase, credentials.Token, link.ServiceID, target, action, attempt.Key, stdout)
-	if finishErr := attempt.Finish(requestErr); finishErr != nil {
-		fmt.Fprintf(stderr, "midnight %s: %s\n", action, finishErr)
-		return 1
-	}
-	if requestErr != nil {
-		writeMutationFailure(stderr, action, requestErr, attempt.Key)
-		return 1
+	if code := (deploymentAction{
+		apiBase: credentials.APIBase, token: credentials.Token,
+		serviceID: link.ServiceID, environmentID: environmentID, target: target, action: action,
+	}).send(*explicitKey, stdout, stderr); code != 0 {
+		return code
 	}
 	// The accepted action changed the state that an unconfirmed attempt of
 	// another action was meant for. Replaying a stop from before a restart
@@ -1868,34 +1829,6 @@ func postIdempotentJSON(target, token, idempotencyKey string, body any, stdout i
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return apiStatusError(http.MethodPost, req.URL.RequestURI(), res.Status, resp)
-	}
-	renderCLIOperationResponse(stdout, resp)
-	return nil
-}
-
-func deploymentActionPath(serviceID, deploymentID, action string) string {
-	return "/api/v1alpha/services/" + url.PathEscape(strings.TrimSpace(serviceID)) +
-		"/deployments/" + url.PathEscape(strings.TrimSpace(deploymentID)) +
-		"/actions/" + url.PathEscape(strings.TrimSpace(action))
-}
-
-func postDeploymentAction(apiBase, token, serviceID, deploymentID, action, idempotencyKey string, stdout io.Writer) error {
-	path := deploymentActionPath(serviceID, deploymentID, action)
-	target := strings.TrimRight(apiBase, "/") + path
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, target, http.NoBody)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Idempotency-Key", idempotencyKey)
-	if strings.TrimSpace(token) != "" {
-		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(token))
-	}
-	res, resp, err := executeCLIRequest(authHTTPClient, req, maxCLIResponseBytes)
-	if err != nil {
-		return err
-	}
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return apiStatusError(http.MethodPost, path, res.Status, resp)
 	}
 	renderCLIOperationResponse(stdout, resp)
 	return nil

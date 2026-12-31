@@ -613,8 +613,11 @@ func (s *PostgresDeploymentActionStore) RecordRuntimeActionStep(ctx context.Cont
 				}
 				// Startup route repair must not resurrect a withdrawn stop after
 				// a crash, or publish a restart still waiting for app readiness.
-				_, err := tx.Exec(ctx, `UPDATE deployments SET runtime_desired_state='stopped',updated_at=$2,
-					resource_version=resource_version+1 WHERE id=$1`, deploymentID, s.now(time.Time{}))
+				// A restart starts the containers next, so an earlier confirmed
+				// stop no longer holds, even if the restart fails.
+				_, err := tx.Exec(ctx, `UPDATE deployments SET runtime_desired_state='stopped',
+					runtime_observed_state=CASE WHEN $3='restart' THEN 'unknown' ELSE runtime_observed_state END,updated_at=$2,
+					resource_version=resource_version+1 WHERE id=$1`, deploymentID, s.now(time.Time{}), action)
 				return err
 			}
 			// "started" is recorded only after application readiness succeeds.

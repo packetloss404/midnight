@@ -466,6 +466,61 @@ func TestGitHubPreviewLifecycleSkipsCronAndBackgroundServices(t *testing.T) {
 			// See copyPreviewServiceConfigInTx for why these two stay behind.
 			"runtime_kind", "cron_schedule")
 	})
+
+	// Last, because it replaces the production environment of the project.
+	t.Run("follows a production environment that was deleted and created again", func(t *testing.T) {
+		service := newService("moves")
+		config := serviceconfig.Default(string(project.ID), string(service.ID), string(production.ID))
+		config.StartCommand = "./old"
+		if _, err := configs.Put(ctx, config, 0); err != nil {
+			t.Fatal(err)
+		}
+		prepare := func(head string) (PreviewPreparation, error) {
+			return lifecycle.PreparePullRequest(ctx, previewIntegrationIntent(service, project, installation, repository, link, 46, strings.Repeat(head, 40), false))
+		}
+		prepared, err := prepare("d")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := resources.DeleteEnvironment(ctx, production.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := prepare("e"); err == nil {
+			t.Fatal("the preview was refreshed from a deleted production environment")
+		}
+		recreated, err := resources.CreateEnvironment(ctx, Environment{ProjectID: project.ID, Slug: "production", Name: "Production", Tier: "production"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		config.EnvironmentID, config.StartCommand = string(recreated.ID), "./new"
+		saved, err := configs.Put(ctx, config, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if refreshed, err := prepare("e"); err != nil || refreshed.PreviewID != prepared.PreviewID {
+			t.Fatalf("refresh = %#v err=%v, want the same preview", refreshed, err)
+		}
+		var source, command string
+		if err := pool.QueryRow(ctx, `SELECT p.source_environment_id,c.start_command
+			FROM github_pull_request_previews p
+			JOIN service_environment_configs c ON c.environment_id=p.environment_id AND c.service_id=p.service_id
+			WHERE p.id=$1`, prepared.PreviewID).Scan(&source, &command); err != nil {
+			t.Fatal(err)
+		}
+		if source != string(recreated.ID) || command != "./new" {
+			t.Fatalf("preview copies %q from %s, want ./new from %s", command, source, recreated.ID)
+		}
+
+		// The kind check has to look at the new environment too.
+		cron := kindConfig(service, serviceconfig.RuntimeKindCron)
+		cron.EnvironmentID = string(recreated.ID)
+		if _, err := configs.Put(ctx, cron, saved.Version); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := prepare("e"); !errors.Is(err, ErrPreviewUnsupportedKind) {
+			t.Fatalf("prepare as cron err=%v, want ErrPreviewUnsupportedKind", err)
+		}
+	})
 }
 
 func previewIntegrationIntent(service Service, project Project, installation githubapp.InstallationGrant, repository githubapp.RepositoryGrant, link githubapp.DurableServiceLink, number int, sha string, fork bool) githubapp.DeployIntent {

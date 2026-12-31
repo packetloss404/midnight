@@ -643,6 +643,10 @@ func runEnvironmentDelete(args []string, stdout, stderr io.Writer) int {
 	path := "/api/v1alpha/environments/" + url.PathEscape(environmentID)
 	var environment cliEnvironment
 	if _, err := client.doJSON(http.MethodGet, path, nil, "", &environment); err != nil {
+		if settlePendingDelete(err, client.token, "environment-delete", path) {
+			fmt.Fprintf(stdout, "environment deleted: %s\n", environmentID)
+			return 0
+		}
 		fmt.Fprintf(stderr, "midnight environment delete: read environment: %s\n", err)
 		return 1
 	}
@@ -650,10 +654,22 @@ func runEnvironmentDelete(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "midnight environment delete: %s\n", err)
 		return 1
 	}
-	if _, err := client.doJSONIfMatch(
+	// The version makes the request safe to repeat, so the server needs no key.
+	// The record only tells a retry why the environment is gone. Without a
+	// journal the delete works the same, but such a retry fails.
+	attempt, err := beginPendingMutationAttempt("", client.token, "environment-delete", http.MethodDelete, path, nil)
+	if err != nil {
+		attempt = mutationAttempt{}
+	}
+	_, requestErr := client.doJSONIfMatch(
 		http.MethodDelete, path, nil, "", cliVersionETag(environment.ResourceVersion), nil,
-	); err != nil {
-		fmt.Fprintf(stderr, "midnight environment delete: %s\n", describeCLIDeleteError("environment", err))
+	)
+	_ = attempt.Finish(requestErr)
+	if requestErr != nil {
+		fmt.Fprintf(stderr, "midnight environment delete: %s\n", describeCLIDeleteError("environment", requestErr))
+		if mutationOutcomeUncertain(requestErr) {
+			fmt.Fprintln(stderr, "midnight environment delete: request outcome is unknown; run the same command again")
+		}
 		return 1
 	}
 	fmt.Fprintf(stdout, "environment deleted: %s\n", environmentID)

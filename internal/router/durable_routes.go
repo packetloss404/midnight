@@ -526,7 +526,9 @@ func durableRouteInputs(group DurableRouteGroup) ([]RouteInput, *RouteApplyResul
 			PublicationToken: publicationToken,
 		})
 	}
-	if publicCount == 0 && len(routes) > 0 {
+	if publicCount == 0 {
+		// Also when the last route of the group was deleted: there is nothing
+		// that Traefik could acknowledge or that a probe could reach.
 		blocked = &RouteApplyResult{State: RouteApplyPrivate}
 	}
 	// Publishing an ACME-only group file atomically removes private or blocked

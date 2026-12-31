@@ -264,24 +264,38 @@ func (c *PostgresGitHubPreviewLifecycle) preparePullRequestInTx(
 	var existingState, existingHeadSHA, existingDeploymentID, existingPreviewURL string
 	var existingLinkVersion int64
 	err := tx.QueryRow(ctx, `
-		SELECT id,environment_id,source_environment_id,state,head_sha,
+		SELECT id,environment_id,state,head_sha,
 		       COALESCE(deployment_id,''),preview_url,link_resource_version
 		  FROM github_pull_request_previews
 		 WHERE installation_id=$1 AND repository_id=$2
 		   AND pull_request_number=$3 AND service_id=$4
 		 FOR UPDATE`,
 		intent.InstallationID, intent.RepositoryID, preview.Number, intent.ServiceID,
-	).Scan(&previewID, &environmentID, &sourceEnvironmentID, &existingState,
+	).Scan(&previewID, &environmentID, &existingState,
 		&existingHeadSHA, &existingDeploymentID, &existingPreviewURL, &existingLinkVersion)
 	newPreview := errors.Is(err, pgx.ErrNoRows)
 	if err != nil && !newPreview {
 		return PreviewPreparation{}, fmt.Errorf("lock preview mapping: %w", err)
 	}
-	if !newPreview {
-		// Check before the replay shortcut below, which would keep the preview.
-		if err := rejectUnsupportedPreviewKindInTx(ctx, tx, intent.ProjectID, sourceEnvironmentID, intent.ServiceID); err != nil {
-			return PreviewPreparation{PreviewID: previewID, EnvironmentID: environmentID}, err
-		}
+	var serviceSlug string
+	if err := tx.QueryRow(ctx, `
+		SELECT slug FROM services
+		 WHERE id=$1 AND project_id=$2 AND deleted_at IS NULL FOR SHARE`,
+		intent.ServiceID, intent.ProjectID,
+	).Scan(&serviceSlug); err != nil {
+		return PreviewPreparation{}, fmt.Errorf("preview service scope: %w", err)
+	}
+	// Look it up every time. Production may have been deleted and created again
+	// since the preview was made.
+	if err := tx.QueryRow(ctx, `
+		SELECT id FROM environments
+		 WHERE project_id=$1 AND slug='production' AND deleted_at IS NULL
+		 FOR SHARE`, intent.ProjectID).Scan(&sourceEnvironmentID); err != nil {
+		return PreviewPreparation{}, fmt.Errorf("preview production environment: %w", err)
+	}
+	// Check before the replay shortcut below, which would keep the preview.
+	if err := rejectUnsupportedPreviewKindInTx(ctx, tx, intent.ProjectID, sourceEnvironmentID, intent.ServiceID); err != nil {
+		return PreviewPreparation{PreviewID: previewID, EnvironmentID: environmentID}, err
 	}
 	if !newPreview && existingDeploymentID != "" && existingHeadSHA == preview.HeadSHA &&
 		existingLinkVersion == intent.LinkVersion &&
@@ -294,24 +308,7 @@ func (c *PostgresGitHubPreviewLifecycle) preparePullRequestInTx(
 		}
 		return PreviewPreparation{PreviewID: previewID, EnvironmentID: environmentID, URL: existingPreviewURL}, nil
 	}
-	var serviceSlug string
-	if err := tx.QueryRow(ctx, `
-		SELECT slug FROM services
-		 WHERE id=$1 AND project_id=$2 AND deleted_at IS NULL FOR SHARE`,
-		intent.ServiceID, intent.ProjectID,
-	).Scan(&serviceSlug); err != nil {
-		return PreviewPreparation{}, fmt.Errorf("preview service scope: %w", err)
-	}
 	if newPreview {
-		if err := tx.QueryRow(ctx, `
-			SELECT id FROM environments
-			 WHERE project_id=$1 AND slug='production' AND deleted_at IS NULL
-			 FOR SHARE`, intent.ProjectID).Scan(&sourceEnvironmentID); err != nil {
-			return PreviewPreparation{}, fmt.Errorf("preview production environment: %w", err)
-		}
-		if err := rejectUnsupportedPreviewKindInTx(ctx, tx, intent.ProjectID, sourceEnvironmentID, intent.ServiceID); err != nil {
-			return PreviewPreparation{}, err
-		}
 		previewID = mintID(orailtypes.IDPrefix("prv"))
 		environmentID = string(defaultResourceID(orailtypes.IDPrefixEnvironment))
 		slug := previewEnvironmentSlug(preview.Number, serviceSlug)
@@ -400,15 +397,16 @@ func (c *PostgresGitHubPreviewLifecycle) preparePullRequestInTx(
 				head_repository_full_name=$17,head_branch=$18,head_sha=$19,from_fork=$20,
 				secret_policy=$21,cache_policy=$22,quota_profile=$23,state='refreshing',
 				preview_url=$24,deployment_id=NULL,last_delivery_id=$25,expires_at=$26,
-				delete_after=NULL,closed_at=NULL,updated_at=$27,resource_version=resource_version+1
-			 WHERE id=$28`,
+				delete_after=NULL,closed_at=NULL,updated_at=$27,source_environment_id=$28,
+				resource_version=resource_version+1
+			 WHERE id=$29`,
 			intent.InstallationGrantResourceVersion, intent.InstallationGrantCreatedAt, intent.InstallationGrantUpdatedAt,
 			intent.RepositoryGrantResourceVersion, intent.RepositoryGrantCreatedAt, intent.RepositoryGrantUpdatedAt,
 			intent.RepositoryAccessVerifiedAt, intent.LinkVersion, intent.LinkCreatedAt, intent.LinkUpdatedAt,
 			intent.LinkRepositoryAccessVerifiedAt, strings.ToLower(intent.CloneURL), intent.RootDirectory,
 			intent.ConfigPath, preview.BaseBranch, headRepoID, strings.ToLower(preview.HeadRepository),
 			preview.HeadBranch, preview.HeadSHA, preview.FromFork, secretPolicy, cachePolicy, quotaProfile,
-			previewURL, preview.DeliveryID, expiresAt, now, previewID,
+			previewURL, preview.DeliveryID, expiresAt, now, sourceEnvironmentID, previewID,
 		)
 	}
 	if err != nil {

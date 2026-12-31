@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { ApiError } from "@/api/client";
+import { ApiError, type EnvironmentRuntimeSpec } from "@/api/client";
 import {
   __resetStagedChangesForTests,
   stageChange,
@@ -220,6 +220,32 @@ describe("StagedChangesBanner", () => {
     expect(screen.getByText("add generated public domain")).toBeVisible();
     expect(screen.getByText("storage")).toBeVisible();
     expect(screen.getByText("create · 1024 bytes · /data")).toBeVisible();
+  });
+
+  it("shows the CPU and memory limits of a runtime change", () => {
+    const runtime: EnvironmentRuntimeSpec = {
+      root_directory: "", builder: "auto", dockerfile_path: "", build_command: "",
+      start_command: "", predeploy_command: "", target_port: 8080, health_kind: "none",
+      health_path: "", health_port: 0, health_timeout_seconds: 60, health_interval_seconds: 2,
+      restart_policy: "unless-stopped", restart_retries: 0, replicas: 2, overlap_enabled: true,
+      drain_grace_seconds: 10, cpu_limit_millicores: 500, memory_limit_mib: 256,
+      runtime_kind: "service", cron_schedule: "", cron_timeout_seconds: 0,
+      cron_max_attempts: 0, cron_retry_delay_seconds: 0,
+    };
+    const change = { kind: "runtime", environmentId: "env-production", name: "runtime", op: "edit" } as const;
+    stageChange({ ...change, serviceId: "svc-api", runtime });
+    stageChange({ ...change, serviceId: "svc-web", runtime: { ...runtime, replicas: 1, cpu_limit_millicores: 0, memory_limit_mib: 0 } });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <StagedChangesBanner environmentId="env-production" />
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    expect(screen.getByText("update · service · 2 replicas · CPU 0.5 cores · memory 256 MiB")).toBeVisible();
+    // A limit that was removed has to be visible too.
+    expect(screen.getByText("update · service · 1 replica · CPU unlimited · memory unlimited")).toBeVisible();
   });
 
   it("uses only server-derived action labels for saved service impact", () => {

@@ -278,28 +278,16 @@ func (u upUpload) deploy(explicitKey string, stderr io.Writer) (operationID, dep
 		if attempt.resumed && !resent {
 			// The kept key may belong to a deployment that was replaced or
 			// stopped since. Its operation would report an old success.
-			current, err := u.isCurrentDeployment(deploymentID)
+			deployments, err := listServiceDeployments(u.base, u.token, u.serviceID, u.environmentID)
 			if err != nil {
 				fmt.Fprintf(stderr, "midnight up: could not check whether the earlier deployment is still current: %s\n",
 					redactUpCredential(err.Error(), u.token))
-			} else if !current {
+			} else if !isCurrentDeployment(deployments, deploymentID) {
 				continue // The key is cleared, so this starts a new deployment.
 			}
 		}
 		return operationID, deploymentID, true
 	}
-}
-
-// isCurrentDeployment reports whether the deployment is the newest one and was
-// neither stopped nor removed.
-func (u upUpload) isCurrentDeployment(deploymentID string) (bool, error) {
-	deployments, err := listServiceDeployments(u.base, u.token, u.serviceID, u.environmentID)
-	if err != nil || len(deployments) == 0 {
-		return false, err
-	}
-	newest := deployments[0] // The server lists the newest first.
-	return newest.canonicalID() == deploymentID &&
-		newest.RuntimeState != "stopped" && newest.RuntimeState != "removed", nil
 }
 
 // send uploads the archive once. Its errors are safe to print.

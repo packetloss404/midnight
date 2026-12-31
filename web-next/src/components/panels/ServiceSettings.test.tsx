@@ -428,6 +428,35 @@ describe("ServiceSettings durable config editor", () => {
 		});
 	});
 
+	it("accepts a CPU limit that starts with a decimal point", async () => {
+		const user = userEvent.setup();
+		render(
+			<ServiceSettings
+				authority="human"
+				mode="runtime"
+				serviceId="svc_web"
+				environmentId="env_prod"
+				projectId="prj_1"
+			/>,
+		);
+		const cpu = screen.getByLabelText(/CPU limit \(cores\)/);
+		const save = screen.getByRole("button", { name: "Save desired config" });
+
+		await user.clear(cpu);
+		await user.type(cpu, ".5");
+		expect(cpu).toHaveValue(0.5);
+		await user.click(save);
+		expect(settings.mutate.mock.calls[0]?.[0]).toMatchObject({
+			config: { cpu_limit_millicores: 500 },
+		});
+
+		// Leaving an empty field shows the value that will be saved.
+		await user.clear(cpu);
+		expect(cpu).toHaveValue(null);
+		await user.tab();
+		expect(cpu).toHaveValue(0);
+	});
+
 	it("edits cron intent and automatically applies the server-required one-off constraints", async () => {
 		const user = userEvent.setup();
 		render(

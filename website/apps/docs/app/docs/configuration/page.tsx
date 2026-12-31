@@ -53,10 +53,10 @@ midnight service config put \
   --idempotency-key service-config-v2 \
   svc_example`} />
         <Callout title="An accepted edit does not restart a service" tone="operator">
-          <p>After a configuration or variable change, use a new deploy or <code>midnight redeploy</code> to create an auditable release that consumes it.</p>
+          <p>After a configuration or variable change, start a new deployment to create an auditable release that consumes it. <code>midnight redeploy</code> does not: it replays an existing deployment with the settings it was created with.</p>
         </Callout>
         <Callout title="CPU and memory limits apply to each instance" tone="operator">
-          <p>Set <code>cpu_limit_millicores</code> (1000 is one core) and <code>memory_limit_mib</code> to stop one service from starving the others on the host. Zero, the default, means no limit. An instance that passes its memory limit is killed, and pre-deploy and cron runs get the same limits. A new limit takes effect on the next deployment.</p>
+          <p>Set <code>cpu_limit_millicores</code> (1000 is one core) and <code>memory_limit_mib</code> to stop one service from starving the others on the host. Zero, the default, means no limit. An instance that passes its memory limit is killed, and pre-deploy and cron runs get the same limits. A new limit takes effect on the next new deployment, not on a restart or redeploy.</p>
         </Callout>
         <Callout title="Topology documents are intentionally narrower" tone="alpha">
           <p><code>midnight config validate/diff/apply</code> currently covers project and service topology only. Apply can create missing resources but cannot update existing ones, and full <code>config sync</code> is unavailable.</p>

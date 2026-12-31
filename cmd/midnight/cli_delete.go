@@ -103,6 +103,10 @@ func runServiceDelete(args []string, stdout, stderr io.Writer) int {
 	path := "/api/v1alpha/services/" + url.PathEscape(serviceID)
 	var service cliService
 	if _, err := client.doJSON(http.MethodGet, path, nil, "", &service); err != nil {
+		if settlePendingDelete(err, client.token, "service-delete", path) {
+			fmt.Fprintf(stdout, "service deleted: %s\n", serviceID)
+			return 0
+		}
 		fmt.Fprintf(stderr, "midnight service delete: read service: %s\n", err)
 		return 1
 	}
@@ -113,10 +117,10 @@ func runServiceDelete(args []string, stdout, stderr io.Writer) int {
 	// The server stores a refusal against its key, and stopping a deployment
 	// does not change the service version. A key derived only from the intent
 	// would replay "still running" after the stop, so a refused attempt must
-	// not keep its key.
+	// not keep its key. The record does not name the version, because a retry
+	// can no longer read it once the service is gone.
 	attempt, err := beginPendingMutationAttempt(
-		*f.key, client.token, "service-delete", http.MethodDelete, path,
-		map[string]int64{"expected_version": service.ResourceVersion},
+		*f.key, client.token, "service-delete", http.MethodDelete, path, nil,
 	)
 	if err != nil {
 		fmt.Fprintf(stderr, "midnight service delete: prepare retry-safe request: %s\n", err)

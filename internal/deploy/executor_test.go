@@ -312,11 +312,14 @@ func TestExecutorReleasesTheVolumeOfAServiceThatBecomesCron(t *testing.T) {
 	ctx := context.Background()
 	for _, test := range []struct {
 		name     string
+		run      func(Executor, context.Context, queue.Job) (ExecutionOutcome, error)
 		drainErr error
 		want     volume.AttachmentStatus
 	}{
-		{"stopped", nil, volume.AttachmentDetached},
-		{"still running", errors.New("host is unreachable"), volume.AttachmentActive},
+		{"stopped", Executor.Execute, nil, volume.AttachmentDetached},
+		{"still running", Executor.Execute, errors.New("host is unreachable"), volume.AttachmentActive},
+		{"stopped by the retry", Executor.FinishPromoted, nil, volume.AttachmentDetached},
+		{"still running after the retry", Executor.FinishPromoted, errors.New("host is unreachable"), volume.AttachmentActive},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			calls := []string{}
@@ -354,8 +357,11 @@ func TestExecutorReleasesTheVolumeOfAServiceThatBecomesCron(t *testing.T) {
 			payload.Route.Public = false
 			job.Payload, _ = json.Marshal(payload)
 			// The schedule is active either way, so the deployment succeeds.
-			if out, err := executor.Execute(ctx, job); err != nil || !out.Succeeded {
-				t.Fatalf("Execute() = %+v, %v", out, err)
+			if out, err := test.run(executor, ctx, job); err != nil || !out.Succeeded {
+				t.Fatalf("outcome = %+v, %v", out, err)
+			}
+			if len(rt.drainCalls) != 1 || rt.drainCalls[0].deploymentID != "dep-1" || rt.drainCalls[0].grace != cfg.DrainGrace {
+				t.Fatalf("drain calls = %+v, want dep-1 with the configured grace", rt.drainCalls)
 			}
 			attachments, err := store.ListAttachments(ctx, vol.ID)
 			if err != nil {
