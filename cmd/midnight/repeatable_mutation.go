@@ -21,10 +21,20 @@ type repeatableMutation[T any] struct {
 	Method      string
 	Path        string
 	Body        any
+	// Query qualifies a request that the server has not seen yet. It is not
+	// part of the intent, so a retry with another query keeps its key.
+	Query string
 	// StillHolds reports whether the server's state still matches the result.
 	// It is consulted only for a retained key, where the result may be the
 	// stored answer to a request from before the state changed again.
 	StillHolds func(result T) (bool, error)
+	// Repick chooses the path and the query again before a new request replaces
+	// a retained one: because the earlier result no longer holds, or because
+	// the server never got that request and refuses it now with 412. Nil sends
+	// the same request with a new key and reports a 412.
+	Repick func() (path, query string, err error)
+	// Settled is called once the outcome of the request is known.
+	Settled func()
 	// Describe replaces the message of a failure that must not be printed as
 	// it is. Nil prints the failure itself.
 	Describe func(err error) string
@@ -60,8 +70,33 @@ func sendRepeatableMutation[T any](
 		if mutation.Method != http.MethodDelete { // Deletes answer without a document.
 			out = &result
 		}
-		raw, requestErr := client.doJSON(mutation.Method, mutation.Path, mutation.Body, attempt.Key, out)
+		raw, requestErr := client.doJSON(mutation.Method, mutation.Path+mutation.Query, mutation.Body, attempt.Key, out)
 		finishErr := attempt.Finish(requestErr)
+		if mutation.Settled != nil && !mutationOutcomeUncertain(requestErr) {
+			mutation.Settled()
+		}
+		outdated := false
+		if attempt.resumed && !resent && finishErr == nil {
+			if requestErr != nil {
+				_, refused := versionRefusal(requestErr)
+				outdated = refused && mutation.Repick != nil
+			} else if mutation.StillHolds != nil {
+				holds, err := mutation.StillHolds(result)
+				if err != nil {
+					fmt.Fprintf(stderr, "midnight %s: could not check whether the earlier result still applies: %s\n", mutation.Command, err)
+				}
+				outdated = err == nil && !holds
+			}
+		}
+		if outdated { // The key is cleared, so this sends a new request.
+			if mutation.Repick != nil {
+				if mutation.Path, mutation.Query, err = mutation.Repick(); err != nil {
+					fmt.Fprintf(stderr, "midnight %s: %s\n", mutation.Command, err)
+					return result, raw, 1
+				}
+			}
+			continue
+		}
 		if requestErr != nil {
 			if mutation.Describe != nil {
 				requestErr = &describedFailure{message: mutation.Describe(requestErr), cause: requestErr}
@@ -73,14 +108,6 @@ func sendRepeatableMutation[T any](
 		}
 		if requestErr != nil || finishErr != nil {
 			return result, raw, 1
-		}
-		if attempt.resumed && !resent && mutation.StillHolds != nil {
-			holds, err := mutation.StillHolds(result)
-			if err != nil {
-				fmt.Fprintf(stderr, "midnight %s: could not check whether the earlier result still applies: %s\n", mutation.Command, err)
-			} else if !holds {
-				continue // The key is cleared, so this sends a new request.
-			}
 		}
 		return result, raw, 0
 	}

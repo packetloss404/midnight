@@ -27,6 +27,9 @@ const (
 var (
 	ErrDeploymentActionConflict = errors.New("deployment action conflicts with current state")
 	ErrDeploymentSnapshotAbsent = errors.New("deployment has no immutable config snapshot")
+	// ErrActiveDeploymentChanged refuses a replay that was chosen while another
+	// deployment was active.
+	ErrActiveDeploymentChanged = errors.New("another deployment became active")
 )
 
 type DeploymentActionIntake interface {
@@ -41,6 +44,9 @@ type ImageReplayRequest struct {
 	TriggerKey string
 	Route      *DeployRouteIntent
 	Now        time.Time
+	// ExpectedActiveID, if set, is the deployment that has to be active. It is
+	// not checked for a trigger key that already has a result.
+	ExpectedActiveID string
 }
 
 type RuntimeActionRequest struct {
@@ -185,6 +191,9 @@ func (s *PostgresDeploymentActionStore) commitImageReplayPreparedTx(
 	source, currentActive, err := loadReplaySource(ctx, tx, request.ServiceID, request.SourceID)
 	if err != nil {
 		return err
+	}
+	if request.ExpectedActiveID != "" && request.ExpectedActiveID != currentActive {
+		return ErrActiveDeploymentChanged
 	}
 	if source.ImageDigest == "" {
 		return fmt.Errorf("%w: source image digest is empty", ErrDeploymentActionConflict)

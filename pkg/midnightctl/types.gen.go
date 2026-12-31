@@ -9553,7 +9553,9 @@ type CreateServiceUpParams struct {
 
 // CreateDeploymentActionParams defines parameters for CreateDeploymentAction.
 type CreateDeploymentActionParams struct {
-	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+	// ExpectedActiveDeploymentId For redeploy and rollback only. Refuses a new request with `412` unless this deployment is active. An `Idempotency-Key` that already has a result returns it regardless, so a request whose reply was lost can be repeated unchanged.
+	ExpectedActiveDeploymentId *string        `form:"expected_active_deployment_id,omitempty" json:"expected_active_deployment_id,omitempty"`
+	IdempotencyKey             IdempotencyKey `json:"Idempotency-Key"`
 }
 
 // CreateDeploymentActionParamsAction defines parameters for CreateDeploymentAction.

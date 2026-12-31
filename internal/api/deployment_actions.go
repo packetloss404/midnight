@@ -59,6 +59,11 @@ func deploymentActionHandler(
 			return
 		}
 
+		expectedActiveID, ok := expectedActiveDeployment(w, r, actionName)
+		if !ok {
+			return
+		}
+
 		records, err := deployments.ListDeploymentsByService(r.Context(), serviceID)
 		if err != nil {
 			writeRequestError(w, r, http.StatusInternalServerError, failurecodes.InternalError, "deployment lookup failed", nil)
@@ -84,12 +89,12 @@ func deploymentActionHandler(
 		case "redeploy":
 			result, err = actions.CommitImageReplay(r.Context(), ImageReplayRequest{
 				ServiceID: serviceID, SourceID: deploymentID,
-				Action: deploy.ActionRedeployImage, TriggerKey: triggerKey,
+				Action: deploy.ActionRedeployImage, TriggerKey: triggerKey, ExpectedActiveID: expectedActiveID,
 			})
 		case "rollback":
 			result, err = actions.CommitImageReplay(r.Context(), ImageReplayRequest{
 				ServiceID: serviceID, SourceID: deploymentID,
-				Action: deploy.ActionRollbackDigest, TriggerKey: triggerKey,
+				Action: deploy.ActionRollbackDigest, TriggerKey: triggerKey, ExpectedActiveID: expectedActiveID,
 			})
 		case "restart", "stop", "remove":
 			result, err = actions.CommitRuntimeAction(r.Context(), RuntimeActionRequest{
@@ -216,6 +221,11 @@ func createTenantDeploymentAction(
 		return
 	}
 
+	expectedActiveID, ok := expectedActiveDeployment(w, r, actionName)
+	if !ok {
+		return
+	}
+
 	result, err := coordinator.CommitTenantDeploymentAction(
 		r.Context(),
 		TenantDeploymentActionRequest{
@@ -233,6 +243,8 @@ func createTenantDeploymentAction(
 			RequestID: middleware.FromContext(r.Context()),
 			SourceIP:  r.RemoteAddr,
 			UserAgent: r.UserAgent(),
+
+			ExpectedActiveID: expectedActiveID,
 		},
 	)
 	switch {
@@ -251,6 +263,8 @@ func createTenantDeploymentAction(
 		writeRequestError(w, r, http.StatusConflict, failurecodes.IdempotencyKeyReusedDifferentBody, "idempotency key reused with different body", nil)
 	case errors.Is(err, idempotency.ErrKeyReused):
 		writeRequestError(w, r, http.StatusConflict, failurecodes.IdempotencyKeyReused, "idempotency key reused with different request", nil)
+	case errors.Is(err, ErrActiveDeploymentChanged):
+		writeActiveDeploymentChanged(w, r)
 	case errors.Is(err, ErrDeploymentActionConflict),
 		errors.Is(err, ErrDeploymentSnapshotAbsent):
 		writeRequestError(w, r, http.StatusConflict, failurecodes.ResourceConflict, err.Error(), nil)
@@ -275,8 +289,36 @@ func createTenantDeploymentAction(
 	}
 }
 
+const expectedActiveDeploymentParam = "expected_active_deployment_id"
+
+// expectedActiveDeployment reads the deployment that has to be active for a new
+// redeploy or rollback. It answers an invalid request itself.
+//
+// The parameter is not part of the idempotency fingerprint. A client that
+// repeats a request whose reply it lost gets the first result, although that
+// request may have changed the active deployment.
+func expectedActiveDeployment(w http.ResponseWriter, r *http.Request, action string) (string, bool) {
+	values, given := r.URL.Query()[expectedActiveDeploymentParam]
+	if !given {
+		return "", true
+	}
+	if len(values) != 1 || strings.TrimSpace(values[0]) == "" || (action != "redeploy" && action != "rollback") {
+		writeRequestError(w, r, http.StatusBadRequest, failurecodes.ResourceValidationFailed,
+			expectedActiveDeploymentParam+" takes one deployment ID and applies to redeploy and rollback only", nil)
+		return "", false
+	}
+	return strings.TrimSpace(values[0]), true
+}
+
+func writeActiveDeploymentChanged(w http.ResponseWriter, r *http.Request) {
+	writeRequestError(w, r, http.StatusPreconditionFailed, failurecodes.PreconditionFailed,
+		"another deployment became active; review it and try again", nil)
+}
+
 func writeDeploymentActionRESTError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, ErrActiveDeploymentChanged):
+		writeActiveDeploymentChanged(w, r)
 	case errors.Is(err, ErrDeploymentNotFound):
 		writeRequestError(w, r, http.StatusNotFound, failurecodes.ResourceNotFound, "deployment not found", nil)
 	case errors.Is(err, ErrDeploymentActionConflict), errors.Is(err, ErrDeploymentSnapshotAbsent):

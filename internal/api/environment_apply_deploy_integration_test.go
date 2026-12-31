@@ -7,6 +7,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -485,15 +486,26 @@ func TestDeploymentSnapshotRevisionFollowsApplyFreshReplayAndRollback(t *testing
 	createFresh("dep_revision_two", "revision-two-fresh")
 	assertRevision("dep_revision_two", 2)
 	setActive(redeploy.Deployment.ID, "dep_revision_two", now.Add(3*time.Minute))
-	rollback, err := actions.CommitImageReplay(ctx, ImageReplayRequest{
+	rollbackRequest := ImageReplayRequest{
 		ServiceID: "svc_revision_binding", SourceID: "dep_revision_one",
 		Action: deploy.ActionRollbackDigest, TriggerKey: "revision-one-rollback", Now: now.Add(4 * time.Minute),
-	})
+		ExpectedActiveID: redeploy.Deployment.ID,
+	}
+	if _, err := actions.CommitImageReplay(ctx, rollbackRequest); !errors.Is(err, ErrActiveDeploymentChanged) {
+		t.Fatalf("rollback from an outdated deployment: %v", err)
+	}
+	rollbackRequest.ExpectedActiveID = "dep_revision_two"
+	rollback, err := actions.CommitImageReplay(ctx, rollbackRequest)
 	if err != nil {
 		t.Fatalf("revisioned rollback: %v", err)
 	}
 	assertRevision(rollback.Deployment.ID, 1)
 	setActive("dep_revision_two", rollback.Deployment.ID, now.Add(4*time.Minute))
+	// The rollback changed the active deployment itself. Its key still gets the
+	// first answer.
+	if repeated, err := actions.CommitImageReplay(ctx, rollbackRequest); err != nil || repeated.Created || repeated.Deployment.ID != rollback.Deployment.ID {
+		t.Fatalf("repeated rollback = %+v, %v", repeated, err)
+	}
 	if err := pool.QueryRow(ctx, `SELECT applied_revision,deployed_revision,COALESCE(deployed_deployment_id,'') FROM service_configuration_revisions WHERE environment_id='env_revision_binding' AND service_id='svc_revision_binding'`).Scan(&appliedRevision, &deployedRevision, &deployedID); err != nil {
 		t.Fatal(err)
 	}

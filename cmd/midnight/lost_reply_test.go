@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -25,8 +26,10 @@ type actionServer struct {
 	operations  map[string]string // id to state
 	stored      map[string]string // action and key to the first answer
 	effects     int
-	next        string // state of the next operation; empty is SUCCEEDED
+	targets     []string // of the effects, as "action deployment"
+	next        string   // state of the next operation; empty is SUCCEEDED
 	dropReply   bool
+	loseRequest bool // drop the connection before the request takes effect
 	hideState   bool // refuse to report an operation
 }
 
@@ -75,9 +78,20 @@ func (s *actionServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(r.URL.Path, "/") // …/deployments/{id}/actions/{action}
 	target, action := parts[len(parts)-3], parts[len(parts)-1]
 	key := action + " " + target + " " + r.Header.Get("Idempotency-Key")
+	if s.loseRequest {
+		s.loseRequest = false
+		dropConnection(w)
+		return
+	}
 	answer, seen := s.stored[key]
 	if !seen {
+		if expected := r.URL.Query().Get("expected_active_deployment_id"); expected != "" && expected != s.activeLocked() {
+			w.WriteHeader(http.StatusPreconditionFailed)
+			_, _ = io.WriteString(w, `{"error":{"code":"PRECONDITION_FAILED","message":"the active deployment changed"}}`)
+			return
+		}
 		s.effects++
+		s.targets = append(s.targets, action+" "+target)
 		operation := fmt.Sprintf("op_%d", s.effects)
 		s.operations[operation] = "SUCCEEDED"
 		if s.next != "" {
@@ -85,7 +99,13 @@ func (s *actionServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if action == "redeploy" || action == "rollback" {
 			target = fmt.Sprintf("dpl_new_%d", s.effects)
-			s.addLocked(target)
+			if s.operations[operation] == "SUCCEEDED" {
+				s.addLocked(target)
+			} else {
+				s.deployments = append([]cliDeployment{{
+					ID: target, ServiceID: "svc_1", EnvironmentID: "env_1", Status: s.operations[operation], RuntimeState: "running",
+				}}, s.deployments...)
+			}
 		} else if s.operations[operation] == "SUCCEEDED" {
 			s.setLocked(target, map[string]string{"stop": "stopped", "restart": "running", "remove": "removed"}[action])
 		}
@@ -103,11 +123,22 @@ func (s *actionServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *actionServer) addLocked(id string) {
 	for index := range s.deployments {
-		s.deployments[index].Active = false
+		if s.deployments[index].Active {
+			s.deployments[index].Active, s.deployments[index].Status = false, "SUPERSEDED"
+		}
 	}
 	s.deployments = append([]cliDeployment{{
 		ID: id, ServiceID: "svc_1", EnvironmentID: "env_1", Status: "ACTIVE", Active: true, RuntimeState: "running",
 	}}, s.deployments...)
+}
+
+func (s *actionServer) activeLocked() string {
+	for _, deployment := range s.deployments {
+		if deployment.Active {
+			return deployment.ID
+		}
+	}
+	return ""
 }
 
 func (s *actionServer) setLocked(id, state string) {
@@ -123,6 +154,12 @@ func (s *actionServer) change(change func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	change()
+}
+
+func (s *actionServer) seenTargets() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return strings.Join(s.targets, ", ")
 }
 
 func (s *actionServer) seenEffects() int {
@@ -229,6 +266,132 @@ func TestHintedRetrySettlesTheKeptKey(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Without a named deployment the command picks one. A repeat must not pick
+// another one because the first request took effect, and must not go back to an
+// old one if the first request never arrived.
+func TestPickedDeploymentAfterALostReply(t *testing.T) {
+	type outcome struct {
+		code    int
+		targets string // of all requests that took effect
+	}
+	command := func(run func([]string, io.Writer, io.Writer) int, args ...string) func(...string) (int, string) {
+		return func(extra ...string) (int, string) {
+			var stdout, stderr bytes.Buffer
+			code := run(append(append([]string{}, extra...), args...), &stdout, &stderr)
+			return code, stderr.String()
+		}
+	}
+	redeploy, rollback := command(runRedeploy), command(runRollback, "--previous")
+	hint := regexp.MustCompile(`--idempotency-key (\S+)`)
+	deployLater := func(s *actionServer) { s.addLocked("dpl_later") }
+	hinted := func(stderr string) []string { return []string{"--idempotency-key", hint.FindStringSubmatch(stderr)[1]} }
+	own := []string{"--idempotency-key", "my-own-key"}
+
+	for _, test := range []struct {
+		name               string
+		lost               bool                // the request never arrived; otherwise only the reply was lost
+		state              string              // of the first operation
+		change             func(*actionServer) // between the two runs
+		first              []string
+		repeat             func(stderr string) []string
+		redeploy, rollback outcome
+	}{
+		{name: "it went through", redeploy: outcome{0, "redeploy dpl_2"}, rollback: outcome{0, "rollback dpl_1"}},
+		{name: "it is still queued", state: "QUEUED", redeploy: outcome{0, "redeploy dpl_2"}, rollback: outcome{0, "rollback dpl_1"}},
+		{
+			name: "it failed", state: "FAILED",
+			redeploy: outcome{0, "redeploy dpl_2, redeploy dpl_2"}, rollback: outcome{0, "rollback dpl_1, rollback dpl_1"},
+		},
+		{name: "it never arrived", lost: true, redeploy: outcome{0, "redeploy dpl_2"}, rollback: outcome{0, "rollback dpl_1"}},
+		{
+			name: "it went through, then a new deployment", change: deployLater,
+			redeploy: outcome{0, "redeploy dpl_2, redeploy dpl_later"}, rollback: outcome{0, "rollback dpl_1, rollback dpl_new_1"},
+		},
+		{
+			name: "it never arrived, then a new deployment", lost: true, change: deployLater,
+			redeploy: outcome{0, "redeploy dpl_later"}, rollback: outcome{0, "rollback dpl_2"},
+		},
+		{name: "hinted key", repeat: hinted, redeploy: outcome{0, "redeploy dpl_2"}, rollback: outcome{0, "rollback dpl_1"}},
+		{name: "hinted key, it never arrived, then a new deployment", lost: true, change: deployLater, repeat: hinted, redeploy: outcome{code: 1}, rollback: outcome{code: 1}},
+		{
+			name: "own key", first: own, repeat: func(string) []string { return own },
+			redeploy: outcome{0, "redeploy dpl_2"}, rollback: outcome{0, "rollback dpl_1"},
+		},
+	} {
+		for _, action := range []struct {
+			name string
+			run  func(...string) (int, string)
+			want outcome
+		}{{"redeploy", redeploy, test.redeploy}, {"rollback", rollback, test.rollback}} {
+			t.Run(action.name+"/"+test.name, func(t *testing.T) {
+				server := startActionServer(t)
+				server.dropReply, server.loseRequest, server.next = !test.lost, test.lost, test.state
+				code, stderr := action.run(test.first...)
+				if code != 1 || !strings.Contains(stderr, "outcome is unknown") {
+					t.Fatalf("lost reply: exit=%d stderr=%q", code, stderr)
+				}
+				if test.change != nil {
+					server.change(func() { test.change(server) })
+				}
+				var args []string
+				if test.repeat != nil {
+					args = test.repeat(stderr)
+				}
+				if code, stderr = action.run(args...); code != action.want.code {
+					t.Fatalf("repeat: exit=%d stderr=%q", code, stderr)
+				}
+				if targets := server.seenTargets(); targets != action.want.targets {
+					t.Fatalf("targets=%q, want %q (stderr=%q)", targets, action.want.targets, stderr)
+				}
+				// The repeat settled the attempt, so this is a new request that
+				// picks its own target.
+				before := server.seenEffects()
+				if code, stderr = action.run(); code != 0 || server.seenEffects() != before+1 {
+					t.Fatalf("next run: exit=%d effects=%d, want %d stderr=%q", code, server.seenEffects(), before+1, stderr)
+				}
+				if left := journalFiles(t); len(left) != 0 {
+					t.Fatalf("files left in the journal: %q", left)
+				}
+			})
+		}
+	}
+
+	t.Run("then the same deployment by name", func(t *testing.T) {
+		server := startActionServer(t)
+		server.dropReply = true
+		redeploy()
+		if code, stderr := redeploy("--deployment", "dpl_2"); code != 0 || server.seenTargets() != "redeploy dpl_2" {
+			t.Fatalf("exit=%d targets=%q stderr=%q", code, server.seenTargets(), stderr)
+		}
+		// The named run settled the attempt, so the choice is outdated.
+		if code, stderr := redeploy(); code != 0 || server.seenTargets() != "redeploy dpl_2, redeploy dpl_new_1" {
+			t.Fatalf("exit=%d targets=%q stderr=%q", code, server.seenTargets(), stderr)
+		}
+	})
+	t.Run("own key without a journal", func(t *testing.T) {
+		server := startActionServer(t)
+		for _, name := range []string{mutationJournalDirEnv, "HOME", "XDG_CACHE_HOME", "LocalAppData"} { // not-a-failure-code
+			t.Setenv(name, "")
+		}
+		if code, stderr := rollback(own...); code != 0 || server.seenTargets() != "rollback dpl_1" {
+			t.Fatalf("exit=%d targets=%q stderr=%q", code, server.seenTargets(), stderr)
+		}
+	})
+}
+
+func journalFiles(t *testing.T) []string {
+	t.Helper()
+	entries, err := os.ReadDir(os.Getenv(mutationJournalDirEnv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return names
 }
 
 // deleteServer holds one resource and can lose a reply.

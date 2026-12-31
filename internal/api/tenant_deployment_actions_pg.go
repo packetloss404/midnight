@@ -41,6 +41,8 @@ type TenantDeploymentActionRequest struct {
 	RequestID    string
 	SourceIP     string
 	UserAgent    string
+	// ExpectedActiveID limits a new redeploy or rollback, see ImageReplayRequest.
+	ExpectedActiveID string
 }
 
 // TenantDeploymentActionCoordinator is a separate capability from first
@@ -207,6 +209,8 @@ func (c *PostgresTenantDeploymentActionCoordinator) commitInTx(
 				Action:     deploy.ActionRedeployImage,
 				TriggerKey: triggerKey,
 				Now:        now,
+
+				ExpectedActiveID: request.ExpectedActiveID,
 			},
 			now,
 			imageIDs,
@@ -222,6 +226,8 @@ func (c *PostgresTenantDeploymentActionCoordinator) commitInTx(
 				Action:     deploy.ActionRollbackDigest,
 				TriggerKey: triggerKey,
 				Now:        now,
+
+				ExpectedActiveID: request.ExpectedActiveID,
 			},
 			now,
 			imageIDs,
@@ -381,6 +387,7 @@ func classifyTenantDeploymentActionError(err error) error {
 		errors.Is(err, ErrDeploymentNotFound) ||
 		errors.Is(err, ErrDeploymentActionConflict) ||
 		errors.Is(err, ErrDeploymentSnapshotAbsent) ||
+		errors.Is(err, ErrActiveDeploymentChanged) ||
 		errors.Is(err, context.Canceled) {
 		return err
 	}

@@ -449,32 +449,24 @@ func runRedeploy(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "midnight redeploy: %s\n", err)
 		return 1
 	}
-	target := strings.TrimSpace(*deploymentID)
-	if target == "" {
-		latest, err := latestActiveDeployment(credentials.APIBase, credentials.Token, link.ServiceID, environmentID)
-		if err != nil {
-			fmt.Fprintf(stderr, "midnight redeploy: %s\n", err)
-			return 1
-		}
-		target = latest
+	action := deploymentAction{
+		apiBase: credentials.APIBase, token: credentials.Token,
+		serviceID: link.ServiceID, environmentID: environmentID, action: "redeploy",
+		target: strings.TrimSpace(*deploymentID),
+	}
+	if action.target == "" {
+		action.pick = pickActiveDeployment
 	} else if err := validateDeploymentTarget(
 		credentials.APIBase,
 		credentials.Token,
 		link.ServiceID,
 		environmentID,
-		target,
+		action.target,
 	); err != nil {
 		fmt.Fprintf(stderr, "midnight redeploy: %s\n", err)
 		return 1
 	}
-	if target == "" {
-		fmt.Fprintln(stderr, "midnight redeploy: no deployment to redeploy")
-		return 1
-	}
-	return deploymentAction{
-		apiBase: credentials.APIBase, token: credentials.Token,
-		serviceID: link.ServiceID, environmentID: environmentID, target: target, action: "redeploy",
-	}.send(*explicitKey, stdout, stderr)
+	return action.send(*explicitKey, stdout, stderr)
 }
 
 type redeployFlags struct {
@@ -516,32 +508,24 @@ func runRollback(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "midnight rollback: %s\n", err)
 		return 1
 	}
-	target := strings.TrimSpace(*to)
+	action := deploymentAction{
+		apiBase: credentials.APIBase, token: credentials.Token,
+		serviceID: link.ServiceID, environmentID: environmentID, action: "rollback",
+		target: strings.TrimSpace(*to),
+	}
 	if *previous {
-		prev, err := previousDeployment(credentials.APIBase, credentials.Token, link.ServiceID, environmentID)
-		if err != nil {
-			fmt.Fprintf(stderr, "midnight rollback: %s\n", err)
-			return 1
-		}
-		target = prev
+		action.pick = pickPreviousDeployment
 	} else if err := validateDeploymentTarget(
 		credentials.APIBase,
 		credentials.Token,
 		link.ServiceID,
 		environmentID,
-		target,
+		action.target,
 	); err != nil {
 		fmt.Fprintf(stderr, "midnight rollback: %s\n", err)
 		return 1
 	}
-	if target == "" {
-		fmt.Fprintln(stderr, "midnight rollback: could not resolve a target deployment")
-		return 1
-	}
-	return deploymentAction{
-		apiBase: credentials.APIBase, token: credentials.Token,
-		serviceID: link.ServiceID, environmentID: environmentID, target: target, action: "rollback",
-	}.send(*explicitKey, stdout, stderr)
+	return action.send(*explicitKey, stdout, stderr)
 }
 
 type rollbackFlags struct {
@@ -1786,27 +1770,32 @@ func latestActiveDeployment(apiBase, token, serviceID, environmentID string) (st
 	return "", fmt.Errorf("service %s has no active deployment in environment %s", serviceID, environmentID)
 }
 
-func previousDeployment(apiBase, token, serviceID, environmentID string) (string, error) {
+func pickActiveDeployment(apiBase, token, serviceID, environmentID string) (deploymentChoice, error) {
+	active, err := latestActiveDeployment(apiBase, token, serviceID, environmentID)
+	return deploymentChoice{Target: active, Active: active}, err
+}
+
+func pickPreviousDeployment(apiBase, token, serviceID, environmentID string) (deploymentChoice, error) {
 	deployments, err := listServiceDeployments(apiBase, token, serviceID, environmentID)
 	if err != nil {
-		return "", err
+		return deploymentChoice{}, err
 	}
-	foundActive := false
+	active := ""
 	for _, deployment := range deployments {
-		if !foundActive {
-			if deployment.isActive() && deployment.canonicalID() != "" {
-				foundActive = true
+		if active == "" {
+			if deployment.isActive() {
+				active = deployment.canonicalID()
 			}
 			continue
 		}
 		if deployment.isSuccessfulPreviousCandidate() {
-			return deployment.canonicalID(), nil
+			return deploymentChoice{Target: deployment.canonicalID(), Active: active}, nil
 		}
 	}
-	if !foundActive {
-		return "", fmt.Errorf("service %s has no active deployment in environment %s", serviceID, environmentID)
+	if active == "" {
+		return deploymentChoice{}, fmt.Errorf("service %s has no active deployment in environment %s", serviceID, environmentID)
 	}
-	return "", fmt.Errorf("service %s has no previous successful deployment in environment %s", serviceID, environmentID)
+	return deploymentChoice{}, fmt.Errorf("service %s has no previous successful deployment in environment %s", serviceID, environmentID)
 }
 
 func postIdempotentJSON(target, token, idempotencyKey string, body any, stdout io.Writer) error {

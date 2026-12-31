@@ -185,6 +185,12 @@ package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
   deleted the resource, instead of failing with `404`. Repeating a command with
   the `--idempotency-key` from the error message no longer makes the next run of
   that command report the old result.
+- `midnight rollback --previous` no longer goes back to the bad version when it is
+  repeated after a lost connection. It chose its target again, and by then the
+  previous deployment was the one just replaced. `midnight redeploy` without a
+  deployment had the same problem and deployed twice. Both now keep their first
+  choice until the outcome is known. If the first request never arrived and
+  another deployment became active since, they choose again.
 - The CPU limit in the console accepts `.5`. If the old value was selected and
   typed over, it became 5 cores. The review of pending changes shows the CPU and
   memory limits.

@@ -187,12 +187,12 @@ func TestDeploymentSelectorsStayInLinkedEnvironment(t *testing.T) {
 		t.Fatalf("latest active = %q, want dpl_current", activeID)
 	}
 
-	previousID, err := previousDeployment(server.URL, "token", "svc_1", "env_prod")
+	previous, err := pickPreviousDeployment(server.URL, "token", "svc_1", "env_prod")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if previousID != "dpl_previous" {
-		t.Fatalf("previous deployment = %q, want dpl_previous", previousID)
+	if want := (deploymentChoice{Target: "dpl_previous", Active: "dpl_current"}); previous != want {
+		t.Fatalf("previous deployment = %+v, want %+v", previous, want)
 	}
 	if requestCount != 4 {
 		t.Fatalf("deployment requests = %d, want 4", requestCount)

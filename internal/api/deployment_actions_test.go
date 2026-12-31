@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -264,5 +265,64 @@ func TestRouterAdmitsExactHumanDeploymentActionWithoutOperatorFallback(t *testin
 			coordinator.request,
 			response.Body.String(),
 		)
+	}
+}
+
+func TestDeploymentActionExpectedActiveDeployment(t *testing.T) {
+	const query = "?expected_active_deployment_id="
+	principal := identity.Principal{Kind: "user", UserID: "usr_human", SessionID: "ses_human", AuthMethod: "password"}
+	session := identity.Session{ID: "ses_human", UserID: "usr_human", SessionGeneration: 1}
+	for _, test := range []struct {
+		name, action, query string
+		err                 error
+		status              int
+		expected            string
+	}{
+		{name: "redeploy", action: "redeploy", query: query + "dpl_active", status: http.StatusAccepted, expected: "dpl_active"},
+		{name: "rollback", action: "rollback", query: query + "dpl_active", status: http.StatusAccepted, expected: "dpl_active"},
+		{name: "without", action: "rollback", status: http.StatusAccepted},
+		{name: "changed", action: "rollback", query: query + "dpl_old", err: ErrActiveDeploymentChanged, status: http.StatusPreconditionFailed, expected: "dpl_old"},
+		{name: "empty", action: "rollback", query: query, status: http.StatusBadRequest},
+		{name: "twice", action: "rollback", query: query + "dpl_a&expected_active_deployment_id=dpl_b", status: http.StatusBadRequest},
+		{name: "not for stop", action: "stop", query: query + "dpl_active", status: http.StatusBadRequest},
+	} {
+		for _, human := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/human=%t", test.name, human), func(t *testing.T) {
+				deployments := NewMemoryDeploymentStore(nil)
+				if _, err := deployments.CreateDeployment(context.Background(), DeploymentRecord{
+					ID: "dpl_1", ProjectID: "prj_1", ServiceID: "svc_1", EnvironmentID: "env_1", Action: deploy.ActionDeployImage,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				actions := &recordingDeploymentActions{err: test.err}
+				coordinator := &recordingTenantDeploymentActions{err: test.err, result: TenantDeployIntakeResult{
+					Response: idempotency.StoredResponse{StatusCode: http.StatusAccepted, Body: []byte("{}\n")},
+				}}
+				request := httptest.NewRequest(http.MethodPost,
+					tenantDeploymentActionIdempotencyPath("svc_1", "dpl_1", test.action)+test.query, nil)
+				request.SetPathValue("service_id", "svc_1")
+				request.SetPathValue("deployment_id", "dpl_1")
+				request.SetPathValue("action", test.action)
+				request.Header.Set("Idempotency-Key", "expected-active")
+				if human {
+					ctx := withProductPrincipal(request.Context(), productPrincipal{Kind: productPrincipalHuman, Human: principal})
+					ctx = context.WithValue(ctx, identityPrincipalContextKey{}, principal)
+					request = request.WithContext(context.WithValue(ctx, identitySessionContextKey{}, session))
+				}
+				response := httptest.NewRecorder()
+				deploymentActionHandler(actions, deployments, coordinator)(response, request)
+
+				got := actions.imageRequest.ExpectedActiveID
+				if human {
+					got = coordinator.request.ExpectedActiveID
+				}
+				if response.Code != test.status || got != test.expected {
+					t.Fatalf("status=%d expected=%q body=%s, want %d and %q", response.Code, got, response.Body.String(), test.status, test.expected)
+				}
+				if test.status == http.StatusBadRequest && (coordinator.calls != 0 || actions.runtimeRequest.TargetID != "") {
+					t.Fatal("a refused request was carried out")
+				}
+			})
+		}
 	}
 }

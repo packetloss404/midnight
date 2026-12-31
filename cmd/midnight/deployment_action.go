@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -16,6 +17,9 @@ type deploymentAction struct {
 	apiBase, token           string
 	serviceID, environmentID string
 	target, action           string
+	// pick chooses the target of a redeploy or rollback when the user named
+	// none. Nil uses target.
+	pick func(apiBase, token, serviceID, environmentID string) (deploymentChoice, error)
 }
 
 type deploymentActionResult struct {
@@ -34,21 +38,48 @@ func deploymentActionPath(serviceID, deploymentID, action string) string {
 // send posts the action, prints the accepted operation and returns the
 // command's exit code. It reports failures itself.
 func (a deploymentAction) send(explicitKey string, stdout, stderr io.Writer) int {
-	operation := a.action
-	switch a.action {
-	case "restart", "stop", "remove":
-		operation = "runtime-" + a.action
-	}
-	_, raw, code := sendRepeatableMutation(a.client(), repeatableMutation[deploymentActionResult]{
-		Command: a.action, ExplicitKey: explicitKey, Operation: operation,
+	mutation := repeatableMutation[deploymentActionResult]{
+		Command: a.action, ExplicitKey: explicitKey, Operation: a.operation(),
 		Method: http.MethodPost, Path: deploymentActionPath(a.serviceID, a.target, a.action),
 		StillHolds: a.stillHolds,
-	}, stderr)
+	}
+	if a.pick != nil {
+		repick := func() (path, query string, err error) {
+			choice, err := a.pick(a.apiBase, a.token, a.serviceID, a.environmentID)
+			if err != nil {
+				return "", "", err
+			}
+			if err := a.keepChoice(explicitKey, choice); err != nil {
+				return "", "", err
+			}
+			return a.choicePath(choice), choice.query(), nil
+		}
+		var err error
+		if choice, kept := a.keptChoice(explicitKey); kept {
+			mutation.Path, mutation.Query = a.choicePath(choice), choice.query()
+		} else if mutation.Path, mutation.Query, err = repick(); err != nil {
+			fmt.Fprintf(stderr, "midnight %s: %s\n", a.action, err)
+			return 1
+		}
+		mutation.Repick = repick
+		mutation.Settled = func() { a.forgetChoice(explicitKey) }
+		mutation.Describe = describeChangedChoice
+	}
+	_, raw, code := sendRepeatableMutation(a.client(), mutation, stderr)
 	if code != 0 {
 		return code
 	}
 	renderCLIOperationResponse(stdout, raw)
 	return 0
+}
+
+// operation names the action in the key and the journal record.
+func (a deploymentAction) operation() string {
+	switch a.action {
+	case "restart", "stop", "remove":
+		return "runtime-" + a.action
+	}
+	return a.action
 }
 
 func (a deploymentAction) client() *cliAPIClient {

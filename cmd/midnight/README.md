@@ -216,16 +216,22 @@ if the deployment is in another state again. If the earlier `redeploy`,
 deleted the resource.
 
 `redeploy` without `--deployment` and `rollback --previous` choose the deployment
-each time they run. If the first request took effect, the same command acts on
-another deployment, so check `midnight status` before you repeat it.
+themselves. If the outcome is unknown, the CLI remembers the choice, so the same
+command does not roll back to the version it just replaced. If the first request
+never arrived and another deployment became active since, the command chooses
+again. A server older than the CLI does not check the latter.
 
 A kept key is a file in `midnight/pending-mutations` in the user's cache
-directory. It holds only the random key, and its name is a hash. Set
-`MIDNIGHT_CLI_MUTATION_JOURNAL_DIR` to use another directory, for example in a
-container without a home directory. With `--idempotency-key` the CLI writes no
-file, and every use of that key within 24 hours returns the first result. If you
-pass a kept key, as the error message suggests, the CLI deletes its file once the
-outcome is known.
+directory. It holds only the random key, and its name is a hash. For a deployment
+that the CLI chose, a second file holds the IDs of that deployment and of the
+active one. Set `MIDNIGHT_CLI_MUTATION_JOURNAL_DIR` to use another directory, for
+example in a container without a home directory.
+
+With `--idempotency-key` the CLI keeps no key, and every use of that key within
+24 hours returns the first result. That applies per deployment: in a script, pass
+`redeploy --deployment` or `rollback --to` as well, because a later run can choose
+another deployment. If you pass a kept key, as the error message suggests, the
+CLI deletes its file once the outcome is known.
 
 These commands derive the key from the request instead: `project create`,
 `environment update`, `variable update`, `variable delete`,

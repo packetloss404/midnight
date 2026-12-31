@@ -5571,6 +5571,13 @@ paths:
           schema:
             type: string
             enum: [redeploy, rollback, restart, stop, remove]
+        - name: expected_active_deployment_id
+          in: query
+          description: >-
+            For redeploy and rollback only. Refuses a new request with `412` unless this deployment is active. An `Idempotency-Key` that already has a result returns it regardless, so a request whose reply was lost can be repeated unchanged.
+          schema:
+            type: string
+            minLength: 1
         - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '202':
@@ -5606,6 +5613,12 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: Action conflicts with durable runtime/deployment state (`RESOURCE_CONFLICT`).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '412':
+          description: Another deployment than `expected_active_deployment_id` is active (`PRECONDITION_FAILED`).
           content:
             application/problem+json:
               schema:

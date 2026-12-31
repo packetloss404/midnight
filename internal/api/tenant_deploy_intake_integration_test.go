@@ -1245,6 +1245,31 @@ func TestTenantImageDeployIntakeAtomicAuthorizationAndReplay(t *testing.T) {
 			"sha256:"+strings.Repeat("e", 64) {
 		t.Fatalf("accepted image replay = %#v", acceptedImageReplay)
 	}
+	// A key that the server knows gets its answer, whatever is active now. An
+	// unknown one is refused if another deployment is active than expected.
+	knownKey := serveAction(
+		memberFirst,
+		"svc_deploy_a",
+		"dep_deploy_existing",
+		"redeploy?expected_active_deployment_id=dep_deploy_gone",
+		"deployment-action-image",
+	)
+	if knownKey.Code != http.StatusAccepted ||
+		knownKey.Header().Get("Idempotent-Replayed") != "true" ||
+		knownKey.Body.String() != imageReplay.Body.String() {
+		t.Fatalf("known key status=%d body=%s", knownKey.Code, knownKey.Body.String())
+	}
+	outdated := serveAction(
+		memberFirst,
+		"svc_deploy_a",
+		"dep_deploy_existing",
+		"redeploy?expected_active_deployment_id=dep_deploy_gone",
+		"deployment-action-outdated",
+	)
+	if outdated.Code != http.StatusPreconditionFailed ||
+		!strings.Contains(outdated.Body.String(), "PRECONDITION_FAILED") {
+		t.Fatalf("outdated status=%d body=%s", outdated.Code, outdated.Body.String())
+	}
 
 	viewerAction := serveAction(
 		viewer,
@@ -1400,6 +1425,7 @@ func TestTenantImageDeployIntakeAtomicAuthorizationAndReplay(t *testing.T) {
 				'deployment-action-race',
 				'deployment-action-cross-service',
 				'deployment-action-pending-conflict',
+				'deployment-action-outdated',
 				'deployment-action-inflight-conflict'
 			 )),
 			(
