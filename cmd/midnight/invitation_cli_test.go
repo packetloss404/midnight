@@ -170,16 +170,25 @@ func TestInvitationCreateSendsOneRoleAndPrintsCredentialOnce(t *testing.T) {
 }
 
 func TestInvitationRevokeUsesScopedQueryAndExplicitReplayKey(t *testing.T) {
+	revoked := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requireInvitationHumanSession(t, r)
-		if r.Method != http.MethodDelete || r.URL.Path != invitationPath+"/inv_1" {
-			t.Fatalf("request = %s %s", r.Method, r.URL.Path)
+		if r.URL.Path != invitationPath+"/inv_1" ||
+			r.URL.Query().Get("workspace_id") != "wrk_a" ||
+			r.URL.Query().Get("project_id") != "prj_a" {
+			t.Fatalf("request = %s %s", r.Method, r.URL)
 		}
-		if r.URL.Query().Get("workspace_id") != "wrk_a" ||
-			r.URL.Query().Get("project_id") != "prj_a" ||
-			r.Header.Get("Idempotency-Key") != "revoke-invite-1" {
-			t.Fatalf("query=%v key=%q", r.URL.Query(), r.Header.Get("Idempotency-Key"))
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`{"id":"inv_1","resource_version":4}`))
+			return
 		}
+		if r.Method != http.MethodDelete || r.Header.Get("Idempotency-Key") != "revoke-invite-1" {
+			t.Fatalf("method=%s key=%q", r.Method, r.Header.Get("Idempotency-Key"))
+		}
+		if !requireIfMatch(w, r, 4) {
+			return
+		}
+		revoked = true
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer server.Close()
@@ -194,7 +203,7 @@ func TestInvitationRevokeUsesScopedQueryAndExplicitReplayKey(t *testing.T) {
 		"--idempotency-key", "revoke-invite-1",
 		"inv_1",
 	}, &stdout, &stderr)
-	if code != 0 || !strings.Contains(stdout.String(), "Revoked invitation inv_1") {
+	if code != 0 || !revoked || !strings.Contains(stdout.String(), "Revoked invitation inv_1") {
 		t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
 }

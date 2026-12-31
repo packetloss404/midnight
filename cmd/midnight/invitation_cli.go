@@ -206,7 +206,7 @@ func runInvitationRevoke(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	path := invitationResourcePath(fs.Arg(0)) + invitationScopeQuery(*workspaceID, *projectID)
-	raw, err := client.doJSON(http.MethodDelete, path, nil, key, nil)
+	raw, err := client.revokeAtCurrentVersion("invitation", path, key)
 	if err != nil {
 		fmt.Fprintf(stderr, "midnight invitation revoke: %s\n", err)
 		return 1

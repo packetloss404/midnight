@@ -228,6 +228,21 @@ The slug of a deleted environment and the name of a deleted volume can be used
 again. The new volume starts empty: the data of the deleted one stays on the
 server's disk, but is not attached to it.
 
+## Resource versions
+
+The server changes many existing resources only if the request names their
+current version, so that nobody overwrites a change they have not seen.
+
+- `variable update`, `variable delete`, `environment update`,
+  `domain custom delete` and, with a human session, `domain delete` take the
+  version as `--expected-version`. The matching `list` command shows it.
+- `service delete`, `environment delete`, `token revoke` and
+  `invitation revoke` read the version themselves right before the change.
+
+If the resource has another version by then, the command changes nothing, exits
+with an error and does not try again. Check the resource, then run the command
+again. Revoking a token or an invitation that is already revoked succeeds.
+
 ## Deployment paths
 
 Use `midnight up` for a linked local directory. It creates a deterministic

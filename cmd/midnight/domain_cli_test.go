@@ -55,6 +55,9 @@ func TestHumanDomainCommandsUseStrictNestedGeneratedLifecycle(t *testing.T) {
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(view)
 		case r.Method == http.MethodDelete && r.URL.Path == collection+"/dom_test":
+			if !requireIfMatch(w, r, 1) {
+				return
+			}
 			var request cliGeneratedDomainDeleteRequest
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 				t.Fatal(err)

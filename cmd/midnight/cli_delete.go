@@ -63,6 +63,7 @@ func confirmCLIDestruction(stdout, stderr io.Writer, command, kind, name string,
 // a not-yet-shipped delete route can give, into one actionable sentence instead
 // of a bare status line. Every other failure is reported verbatim.
 func describeCLIDeleteError(kind string, err error) string {
+	err = explainReadVersion(err, kind, "deleted")
 	var failure *cliAPIStatusFailure
 	if errors.As(err, &failure) {
 		status := failure.Status
@@ -70,12 +71,6 @@ func describeCLIDeleteError(kind string, err error) string {
 		case strings.Contains(status, "405"), strings.Contains(status, "501"):
 			return fmt.Sprintf(
 				"this server does not implement %s deletion yet (%s); upgrade the server or delete from the console",
-				kind,
-				strings.TrimSpace(status),
-			)
-		case strings.Contains(status, "412"):
-			return fmt.Sprintf(
-				"the %s changed after it was read, so nothing was deleted (%s); review it, then run the command again",
 				kind,
 				strings.TrimSpace(status),
 			)
@@ -111,8 +106,8 @@ func runServiceDelete(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "midnight service delete: read service: %s\n", err)
 		return 1
 	}
-	if service.ResourceVersion < 1 {
-		fmt.Fprintln(stderr, "midnight service delete: this server did not report a service version, so the delete cannot be made safe; upgrade the server")
+	if err := requireReportedVersion("service", "delete", service.ResourceVersion); err != nil {
+		fmt.Fprintf(stderr, "midnight service delete: %s\n", err)
 		return 1
 	}
 	// The server stores a refusal against its key, and stopping a deployment

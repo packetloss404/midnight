@@ -96,10 +96,15 @@ Delete verbs share one confirmation contract:
 - Otherwise the command prints what will be destroyed and requires the exact
   slug or id to be retyped.
 
-`midnight service delete` reads the service after you confirm and sends the
-version it read as `If-Match`. If the service changes in between, the command
-fails, deletes nothing and does not retry. Check the service, then run it
-again. A service that is still running is refused with
+`midnight service delete` and `midnight environment delete` read the resource
+after you confirm and send the version they read as `If-Match`. If the resource
+changes in between, the command fails, deletes nothing and does not retry. Check
+the resource, then run the command again.
+
+`midnight environment delete` needs an operator credential. The server refuses
+it with `403` for a signed-in user.
+
+A service that is still running is refused with
 `SERVICE_DELETE_RUNNING`: stop its deployment with `midnight stop`, then repeat
 the command. Each attempt after a refusal uses a new idempotency key, so an
 earlier refusal is not replayed. If the connection drops before the server

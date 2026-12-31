@@ -250,7 +250,7 @@ func runProjectTokenRevoke(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	path := projectAutomationTokenPath(projectID) + "/" + url.PathEscape(strings.TrimSpace(*tokenID))
-	if _, err := client.doJSON(http.MethodDelete, path, nil, key, nil); err != nil {
+	if _, err := client.revokeAtCurrentVersion("token", path, key); err != nil {
 		fmt.Fprintf(stderr, "midnight token revoke: %s\n", err)
 		return 1
 	}

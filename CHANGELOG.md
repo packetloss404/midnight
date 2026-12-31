@@ -68,6 +68,12 @@ package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
   after a lost connection still counts as the same request, and so does one
   after an error from a proxy in front of the server. See
   [repeating a command](cmd/midnight/README.md#repeating-a-command).
+- CLI commands no longer fail every time with `428 Precondition Required`. This
+  affected `variable update`, `variable delete`, `environment update`,
+  `environment delete`, `domain custom delete`, `token revoke`,
+  `invitation revoke` and, for signed-in users, `domain delete`. The CLI did not
+  send the version that the server requires in `If-Match`. If the resource
+  changed in the meantime, the command now says so and changes nothing.
 - An operator token can update and delete environments while sign-in is enabled.
   The server used to answer `503` to both.
 - `midnight up` starts a new deployment every time, even if no file changed.

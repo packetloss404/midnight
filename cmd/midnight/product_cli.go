@@ -521,14 +521,16 @@ func runEnvironmentUpdate(args []string, stdout, stderr io.Writer) int {
 		return 64
 	}
 	var value cliEnvironment
-	raw, err := client.doJSON(
+	raw, err := client.doJSONIfMatch(
 		http.MethodPatch,
 		environmentUpdateAPIPath(environmentID),
 		request,
 		strings.TrimSpace(*key),
+		cliVersionETag(request.ExpectedVersion),
 		&value,
 	)
 	if err != nil {
+		err = explainNamedVersion(err, "environment", request.ExpectedVersion, "updated", "midnight environment list")
 		fmt.Fprintf(stderr, "midnight environment update: %s\n", err)
 		return 1
 	}
@@ -638,7 +640,19 @@ func runEnvironmentDelete(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "midnight environment delete: %s\n", err)
 		return 64
 	}
-	if _, err := client.doJSON(http.MethodDelete, "/api/v1alpha/environments/"+url.PathEscape(environmentID), nil, "", nil); err != nil {
+	path := "/api/v1alpha/environments/" + url.PathEscape(environmentID)
+	var environment cliEnvironment
+	if _, err := client.doJSON(http.MethodGet, path, nil, "", &environment); err != nil {
+		fmt.Fprintf(stderr, "midnight environment delete: read environment: %s\n", err)
+		return 1
+	}
+	if err := requireReportedVersion("environment", "delete", environment.ResourceVersion); err != nil {
+		fmt.Fprintf(stderr, "midnight environment delete: %s\n", err)
+		return 1
+	}
+	if _, err := client.doJSONIfMatch(
+		http.MethodDelete, path, nil, "", cliVersionETag(environment.ResourceVersion), nil,
+	); err != nil {
 		fmt.Fprintf(stderr, "midnight environment delete: %s\n", describeCLIDeleteError("environment", err))
 		return 1
 	}
@@ -1496,8 +1510,10 @@ func runVariableUpdateWithInput(args []string, stdin io.Reader, stdout, stderr i
 		return 64
 	}
 	var variable cliVariable
-	raw, err := client.doJSON(http.MethodPatch, path, request, resolvedKey, &variable)
+	version := int64(*expectedVersion)
+	raw, err := client.doJSONIfMatch(http.MethodPatch, path, request, resolvedKey, cliVersionETag(version), &variable)
 	if err != nil {
+		err = explainNamedVersion(err, "variable", version, "updated", "midnight variable list")
 		fmt.Fprintf(stderr, "midnight variable update: %s\n", safeVariableAPIError(err, resolvedValue))
 		return 1
 	}
@@ -1585,7 +1601,9 @@ func runVariableDelete(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "midnight variable delete: prepare retry-safe request: %s\n", err)
 		return 64
 	}
-	if _, err := client.doJSON(http.MethodDelete, path, request, resolvedKey, nil); err != nil {
+	version := int64(*expectedVersion)
+	if _, err := client.doJSONIfMatch(http.MethodDelete, path, request, resolvedKey, cliVersionETag(version), nil); err != nil {
+		err = explainNamedVersion(err, "variable", version, "deleted", "midnight variable list")
 		fmt.Fprintf(stderr, "midnight variable delete: %s\n", safeVariableAPIError(err, ""))
 		return 1
 	}
@@ -2591,6 +2609,10 @@ func validateVariableRequestBodySize(request any) error {
 }
 
 func safeVariableAPIError(err error, submittedValue string) string {
+	var described *describedFailure
+	if errors.As(err, &described) {
+		return described.message // Written by the CLI, so it repeats no value.
+	}
 	var statusFailure *cliAPIStatusFailure
 	if errors.As(err, &statusFailure) {
 		if safeCode := safeVariableFailureCode(statusFailure.Code); safeCode != "" {

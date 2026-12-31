@@ -909,7 +909,10 @@ func runCustomDomainVerifyDelete(args []string, verify bool, collection string, 
 		fmt.Fprintf(stderr, "midnight domain custom %s: invalid idempotency key: %s\n", action, keyErr)
 		return 64
 	}
-	if _, requestErr := client.doJSON(http.MethodDelete, path, request, key, nil); requestErr != nil {
+	if _, requestErr := client.doJSONIfMatch(
+		http.MethodDelete, path, request, key, cliVersionETag(*version), nil,
+	); requestErr != nil {
+		requestErr = explainNamedVersion(requestErr, "domain", *version, "deleted", "midnight domain custom list")
 		writeMutationFailure(stderr, "domain custom "+action, requestErr, key)
 		return 1
 	}
@@ -1180,9 +1183,12 @@ func runDomainDelete(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "midnight domain delete: invalid idempotency key: %s\n", err)
 			return 64
 		}
-		_, requestErr := client.doJSON(http.MethodDelete, path, request, attempt.Key, nil)
+		_, requestErr := client.doJSONIfMatch(
+			http.MethodDelete, path, request, attempt.Key, cliVersionETag(*expectedVersion), nil,
+		)
 		finishErr := attempt.Finish(requestErr)
 		if requestErr != nil {
+			requestErr = explainNamedVersion(requestErr, "domain", *expectedVersion, "deleted", "midnight domain list")
 			writeMutationFailure(stderr, "domain delete", requestErr, attempt.Key)
 			return 1
 		}

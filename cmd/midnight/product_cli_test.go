@@ -647,6 +647,9 @@ func TestEnvironmentUpdateUsesHumanSessionAndStrictPartialBody(t *testing.T) {
 		if r.Method != http.MethodPatch || r.URL.Path != "/api/v1alpha/environments/env_staging" {
 			t.Fatalf("request = %s %s, want PATCH /api/v1alpha/environments/env_staging", r.Method, r.URL.Path)
 		}
+		if !requireIfMatch(w, r, 7) {
+			return
+		}
 		if got := r.Header.Values("Authorization"); len(got) != 1 || got[0] != "Bearer midn_user_environment-update" {
 			t.Fatalf("Authorization headers = %#v, want active human session only", got)
 		}
@@ -710,6 +713,9 @@ func TestEnvironmentUpdateDerivesStableExactIntentKey(t *testing.T) {
 		values := r.Header.Values("Idempotency-Key")
 		if len(values) != 1 || strings.TrimSpace(values[0]) == "" {
 			t.Fatalf("Idempotency-Key headers = %#v, want one generated value", values)
+		}
+		if !requireIfMatch(w, r, 7) {
+			return
 		}
 		keys = append(keys, values[0])
 		w.Header().Set("Content-Type", "application/json")
@@ -1106,6 +1112,9 @@ func TestVariableDeleteUsesVersionAndNeverPrintsValue(t *testing.T) {
 		if r.Method != http.MethodDelete || r.URL.Path != "/api/v1alpha/variables/sealed_token_abc" {
 			t.Fatalf("request = %s %s", r.Method, r.URL.Path)
 		}
+		if !requireIfMatch(w, r, 3) {
+			return
+		}
 		if got := r.Header.Get("Idempotency-Key"); got != "delete-token" {
 			t.Fatalf("Idempotency-Key = %q", got)
 		}
@@ -1292,6 +1301,9 @@ func TestVariableHumanUpdateUsesExactIDCASAndPreservesStdinBytes(t *testing.T) {
 		if r.Method != http.MethodPatch || r.URL.Path != wantPath {
 			t.Fatalf("request = %s %s, want PATCH %s", r.Method, r.URL.Path, wantPath)
 		}
+		if !requireIfMatch(w, r, 3) {
+			return
+		}
 		gotKey = r.Header.Get("Idempotency-Key")
 		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
 			t.Fatal(err)
@@ -1363,6 +1375,9 @@ func TestVariableHumanDeleteUsesExactItemAndCASOnly(t *testing.T) {
 		wantPath := "/api/v1alpha/services/svc_api/environments/env_prod/variables/var_token"
 		if r.Method != http.MethodDelete || r.URL.Path != wantPath {
 			t.Fatalf("request = %s %s, want DELETE %s", r.Method, r.URL.Path, wantPath)
+		}
+		if !requireIfMatch(w, r, 9) {
+			return
 		}
 		gotKey = r.Header.Get("Idempotency-Key")
 		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
@@ -1560,6 +1575,9 @@ func TestVariableOperatorRecoveryUpdateKeepsLegacyGlobalRouteAndOwnershipBody(t 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPatch || r.URL.Path != "/api/v1alpha/variables/var_token" {
 			t.Fatalf("request = %s %s, want legacy global PATCH", r.Method, r.URL.Path)
+		}
+		if !requireIfMatch(w, r, 2) {
+			return
 		}
 		if authorization := r.Header.Get("Authorization"); authorization != "Bearer variable-token" {
 			t.Fatalf("Authorization = %q, want stored recovery credential", authorization)
