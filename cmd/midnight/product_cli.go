@@ -402,16 +402,15 @@ func runEnvironmentCreate(args []string, stdout, stderr io.Writer) int {
 		return 64
 	}
 	body := map[string]any{"project_id": *f.projectID, "slug": fs.Arg(0), "name": *f.name, "tier": *f.tier, "is_protected": *f.protected}
-	resolvedKey, err := resolveMutationIdempotencyKey(*f.key, client.token, "environment-create", http.MethodPost, "/api/v1alpha/environments", body)
-	if err != nil {
-		fmt.Fprintf(stderr, "midnight environment create: prepare retry-safe request: %s\n", err)
-		return 64
-	}
-	var value cliEnvironment
-	raw, err := client.doJSON(http.MethodPost, "/api/v1alpha/environments", body, resolvedKey, &value)
-	if err != nil {
-		writeMutationFailure(stderr, "environment create", err, resolvedKey)
-		return 1
+	value, raw, code := sendRepeatableMutation(client, repeatableMutation[cliEnvironment]{
+		Command: "environment create", ExplicitKey: *f.key, Operation: "environment-create",
+		Method: http.MethodPost, Path: "/api/v1alpha/environments", Body: body,
+		StillHolds: func(created cliEnvironment) (bool, error) {
+			return client.listContainsID("/api/v1alpha/environments?project_id="+url.QueryEscape(*f.projectID), created.ID)
+		},
+	}, stderr)
+	if code != 0 {
+		return code
 	}
 	return renderCLISingle(stdout, stderr, cfg.JSON, raw, value,
 		func(value cliEnvironment) string { return value.ID },
@@ -435,7 +434,7 @@ func defineEnvironmentCreateFlags(fs *flag.FlagSet) environmentCreateFlags {
 		name:      fs.String("name", "", "display name"),
 		tier:      fs.String("tier", "development", "production|staging|preview|development"),
 		protected: fs.Bool("protected", false, "protect from deletion"),
-		key:       fs.String("idempotency-key", "", "idempotency key for the create request"),
+		key:       cliIdempotencyKeyFlag(fs, "stable retry key (a pending attempt is reused when omitted)"),
 	}
 }
 

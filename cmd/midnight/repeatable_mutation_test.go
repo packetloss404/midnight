@@ -175,6 +175,11 @@ func repeatableCommands() []repeatableCommand {
 			method: http.MethodPost, path: api + "/variables", document: variable, read: readVariables,
 		},
 		{
+			name: "environment create", setup: token,
+			run:    command(runEnvironmentCreate, "--project-id", "prj_1", "staging"),
+			method: http.MethodPost, path: api + "/environments", document: withID, read: listAt(api + "/environments"),
+		},
+		{
 			name: "service create", setup: token,
 			run:    command(runServiceCreate, "--project-id", "prj_1", "web"),
 			method: http.MethodPost, path: api + "/services", document: withID, read: listAt(api + "/services"),

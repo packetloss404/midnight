@@ -218,17 +218,15 @@ container without a home directory. With `--idempotency-key` the CLI writes no
 file, and every use of that key within 24 hours returns the first result.
 
 These commands derive the key from the request instead: `project create`,
-`environment create`, `environment update`, `variable update`,
-`variable delete`, `service config put`, `monitor channel create`,
-`monitor subscribe`, `volume restore apply`, `cancel`, and the commands that
-delete a project, volume policy, monitor, custom domain or TCP proxy by its ID.
-Within 24 hours, an identical request returns the first result.
+`environment update`, `variable update`, `variable delete`,
+`service config put`, `monitor channel create`, `monitor subscribe`,
+`volume restore apply`, `cancel`, and the commands that delete a project, volume
+policy, monitor, custom domain or TCP proxy by its ID. Within 24 hours, an
+identical request returns the first result.
 
 The slug of a deleted environment and the name of a deleted volume can be used
 again. The new volume starts empty: the data of the deleted one stays on the
-server's disk, but is not attached to it. For 24 hours an identical
-`environment create` still reports the deleted environment. To create a new one
-sooner, pass a new `--idempotency-key`.
+server's disk, but is not attached to it.
 
 ## Deployment paths
 
@@ -326,10 +324,13 @@ shown by environment list/get. Protected-state changes, delete, duplicate,
 configuration copy, and runtime application remain recovery-only or separately
 gated even though the shared CLI retains recovery commands.
 
-`midnight environment create` accepts `--idempotency-key`. When omitted, the
-CLI derives a non-empty request key from the exact request, as project creation
-does. If a response is lost or uncertain, retry with the same
-explicit key and unchanged arguments rather than starting a new mutation:
+`midnight environment create` creates a new environment each time, so it fails
+with `409 RESOURCE_CONFLICT` while an environment with the slug exists. If a
+response is lost or uncertain, run the same command again with unchanged
+arguments, and it counts as the same request. See
+[repeating a command](#repeating-a-command). A script that may run the same
+create twice can pass `--idempotency-key` to get the first result again within
+24 hours:
 
 ```sh
 midnight environment create \

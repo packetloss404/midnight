@@ -54,18 +54,19 @@ package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
   lost connection still counts as the same request. `midnight remove` works the
   same way.
 - More CLI commands take effect again when they are repeated after a change.
-  They reused one retry key per request, so for 24 hours the server repeated
-  its first answer. `midnight service create` after `midnight service delete`
+  They reused one retry key per request, so for 24 hours the server repeated its
+  first answer. `midnight service create` after `midnight service delete`
   reported success with the deleted service's ID and created nothing, and a
   refused request stayed refused after its cause was fixed. This affected
-  creating services, volumes, backup policies, TCP proxies and monitors, the
-  environment and service that `midnight init` creates, adding and verifying
-  custom domains, linking and unlinking a GitHub source, and adding or deleting
-  a domain with recovery credentials. Creating a service, volume, backup
-  policy, TCP proxy or monitor that still exists now fails with
-  `409 RESOURCE_CONFLICT` instead of repeating the old success. A retry after a
-  lost connection still counts as the same request, and so does one after an
-  error from a proxy in front of the server. See
+  creating environments, services, volumes, backup policies, TCP proxies and
+  monitors, the environment and service that `midnight init` creates, adding and
+  verifying custom domains, linking and unlinking a GitHub source, and adding or
+  deleting a domain with recovery credentials. Creating an environment, service,
+  volume, backup policy, TCP proxy or monitor that still exists now fails with
+  `409 RESOURCE_CONFLICT` instead of repeating the old success. A script that
+  runs the same create twice must now pass its own `--idempotency-key`. A retry
+  after a lost connection still counts as the same request, and so does one
+  after an error from a proxy in front of the server. See
   [repeating a command](cmd/midnight/README.md#repeating-a-command).
 - `midnight up` starts a new deployment every time, even if no file changed.
   For 24 hours, a repeat with the same files used to report the earlier
