@@ -688,6 +688,21 @@ func (e Executor) Execute(ctx context.Context, job queue.Job) (ExecutionOutcome,
 		}
 		emit(DeployStepPredeploy, DeployStepStateSucceeded, "", "", nil)
 	}
+	// drainPrevious stops the replaced deployment once the new one is active.
+	// From then on that is cleanup work: a failure is recorded for telemetry,
+	// but must not fail the operation or touch the new deployment.
+	drainPrevious := func(release func() error) {
+		emit(DeployStepDrainPrevious, DeployStepStateStarted, "", "", nil)
+		err := drainDeploymentInstances(ctx, sched, e.Runtime, payload.PreviousActive.DeploymentID, payload.PreviousActive.InstanceID, drainGrace)
+		if err == nil && release != nil {
+			err = release()
+		}
+		if err != nil {
+			emit(DeployStepDrainPrevious, DeployStepStateFailed, failurecodes.ReconcileStepFailed, "drain previous pending retry: "+err.Error(), nil)
+			return
+		}
+		emit(DeployStepDrainPrevious, DeployStepStateSucceeded, "", "", nil)
+	}
 	if effectiveConfig.RuntimeKind == serviceconfig.RuntimeKindCron {
 		if e.Cron == nil {
 			return fail(DeployStepSchedule, failurecodes.NotImplemented, "cron runtime is not configured", errors.New("cron runtime is not configured"), nil)
@@ -715,6 +730,18 @@ func (e Executor) Execute(ctx context.Context, job queue.Job) (ExecutionOutcome,
 			return fail(DeployStepSchedule, failureCodeFromError(activationErr, failurecodes.ReconcileStepFailed), "cron activation failed: "+activationErr.Error(), activationErr, nil)
 		}
 		emit(DeployStepSchedule, DeployStepStateSucceeded, "", "", nil)
+		if hasPreviousActive(payload.PreviousActive) {
+			// The service may have been an ordinary one or a worker until now. A
+			// previous cron deployment has no container to drain.
+			drainPrevious(func() error {
+				if e.Volumes == nil {
+					return nil
+				}
+				return e.Volumes.DetachInstance(ctx, volume.DeploymentAttachments{
+					ProjectID: candidate.ProjectID, ServiceID: candidate.ServiceID, EnvironmentID: candidate.EnvironmentID,
+				}, payload.PreviousActive.DeploymentID, payload.PreviousActive.InstanceID)
+			})
+		}
 		if _, err := e.Operations.Transition(ctx, opID, orailtypes.OperationSucceeded); err != nil {
 			return fail("", failurecodes.OperationInvalidTransition, err.Error(), err, nil)
 		}
@@ -882,6 +909,12 @@ func (e Executor) Execute(ctx context.Context, job queue.Job) (ExecutionOutcome,
 			switch lastSchedulerStep {
 			case scheduler.ScheduleStepPullVerify, "":
 				e.Volumes.DetachPrepared(ctx, preparedVolumes)
+			case scheduler.ScheduleStepSchedule:
+				// Nothing was started, so nothing writes to the volumes. Keeping
+				// them reserved would refuse every later deployment.
+				if cleanupErr := cleanupScheduledVolumeCandidate(); cleanupErr != nil {
+					schedErr = errors.Join(schedErr, cleanupErr)
+				}
 			case scheduler.ScheduleStepStart, scheduler.ScheduleStepResolveRouting:
 				// Container create succeeded before the later failure, so this
 				// is an observed attachment even though activation failed.
@@ -1319,16 +1352,7 @@ func (e Executor) Execute(ctx context.Context, job queue.Job) (ExecutionOutcome,
 	candidatePromoted = true
 	emit(DeployStepPromote, DeployStepStateSucceeded, "", "", routeEvent)
 	if hasPreviousActive(req.PreviousActive) && !previousDrained {
-		emit(DeployStepDrainPrevious, DeployStepStateStarted, "", "", nil)
-		if err := drainDeploymentInstances(ctx, sched, e.Runtime, req.PreviousActive.DeploymentID, req.PreviousActive.InstanceID, drainGrace); err != nil {
-			// Canonical activation and public route commit have succeeded. The old
-			// deployment is now cleanup work: record it for telemetry/retry
-			// reconciliation, but never turn an active candidate into a failed
-			// operation or attempt candidate cleanup after the fact.
-			emit(DeployStepDrainPrevious, DeployStepStateFailed, failurecodes.ReconcileStepFailed, "drain previous pending retry: "+err.Error(), nil)
-		} else {
-			emit(DeployStepDrainPrevious, DeployStepStateSucceeded, "", "", nil)
-		}
+		drainPrevious(nil)
 	}
 	plan, err := PlanCandidateActivation(req)
 	if err != nil {

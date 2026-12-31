@@ -579,13 +579,15 @@ func (s *PostgresCronStore) snapshot(ctx context.Context, deploymentID, sha stri
 	return cfg, refs, nil
 }
 
-const cronRunSelect = `SELECT id,deployment_id,project_id,service_id,environment_id,due_at,snapshot_sha256,image_ref,spec_sha256,state,attempt,max_attempts,timeout_seconds,retry_at,attempt_started_at,container_name,container_id,exit_code,failure_code,failure_message FROM cron_occurrence_runs`
+const cronRunSelect = `SELECT id,deployment_id,project_id,service_id,environment_id,due_at,snapshot_sha256,image_ref,spec_sha256,state,attempt,max_attempts,timeout_seconds,retry_at,attempt_started_at,container_name,container_id,exit_code,failure_code,failure_message,
+	COALESCE((SELECT c.retry_delay_seconds FROM cron_schedule_cursors c WHERE c.deployment_id=cron_occurrence_runs.deployment_id),0) FROM cron_occurrence_runs`
 
 func scanCronOccurrence(row interface{ Scan(...any) error }) (CronOccurrence, error) {
 	var r CronOccurrence
-	var timeout int64
-	err := row.Scan(&r.ID, &r.DeploymentID, &r.ProjectID, &r.ServiceID, &r.EnvironmentID, &r.DueAt, &r.SnapshotSHA256, &r.Image, &r.SpecSHA256, &r.State, &r.Attempt, &r.MaxAttempts, &timeout, &r.RetryAt, &r.AttemptStartedAt, &r.ContainerName, &r.ContainerID, &r.ExitCode, &r.FailureCode, &r.FailureMessage)
+	var timeout, delay int64
+	err := row.Scan(&r.ID, &r.DeploymentID, &r.ProjectID, &r.ServiceID, &r.EnvironmentID, &r.DueAt, &r.SnapshotSHA256, &r.Image, &r.SpecSHA256, &r.State, &r.Attempt, &r.MaxAttempts, &timeout, &r.RetryAt, &r.AttemptStartedAt, &r.ContainerName, &r.ContainerID, &r.ExitCode, &r.FailureCode, &r.FailureMessage, &delay)
 	r.Timeout = time.Duration(timeout) * time.Second
+	r.RetryDelay = time.Duration(delay) * time.Second
 	return r, err
 }
 func cronOccurrenceID(deploymentID string, due time.Time) string {

@@ -855,7 +855,11 @@ func validateRuntimeActionTransition(action deploy.RuntimeAction, target Deploym
 		if !target.Active {
 			return fmt.Errorf("%w: %s requires the active deployment", ErrDeploymentActionConflict, action)
 		}
-		if target.RuntimeDesiredState != "running" {
+		// The stopped intent is recorded before the container is stopped, so it
+		// alone does not prove a stop. Until the result is confirmed, the stop
+		// can be requested again.
+		confirmed := target.RuntimeDesiredState == "stopped" && target.RuntimeObservedState == "stopped"
+		if confirmed || target.RuntimeDesiredState == "removed" {
 			return fmt.Errorf("%w: stop requires a running deployment", ErrDeploymentActionConflict)
 		}
 	case deploy.RuntimeActionRestart:

@@ -60,6 +60,8 @@ export function deploymentActionState(d: DeploymentResource): DeploymentActionSt
   const inFlight = state === "queued" || state === "running";
   const desired = (d.runtime_desired_state ?? "").toLowerCase();
   const active = d.active;
+  // A stop that failed at the host leaves the intent behind, not the result.
+  const stopUnconfirmed = desired === "stopped" && (d.runtime_observed_state ?? "stopped") !== "stopped";
   // Legacy operation-event projections have no durable runtime state. Keep
   // controls hidden for those records rather than guessing that a deployment
   // is safe to replay or mutate.
@@ -69,7 +71,7 @@ export function deploymentActionState(d: DeploymentResource): DeploymentActionSt
     canRedeploy: runtimeKnown && !inFlight && desired !== "removed",
     canRollback: runtimeKnown && !inFlight && !active && desired !== "removed",
     canRestart: runtimeKnown && !inFlight && active && desired !== "removed",
-    canStop: runtimeKnown && !inFlight && active && desired === "running",
+    canStop: runtimeKnown && !inFlight && active && (desired === "running" || stopUnconfirmed),
     canRemove: runtimeKnown && !inFlight && !active && desired !== "removed",
     canCancel: inFlight,
   };

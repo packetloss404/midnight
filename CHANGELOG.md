@@ -131,6 +131,19 @@ package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
   and fails if it is deleted or in use by another deployment. This also protects
   services that were stopped before the upgrade. See
   [volumes](docs/runtime/volumes.md#which-deployment-holds-a-volume).
+- A cron run that is in progress or cannot be observed no longer delays or
+  prevents the worker start. Until the worker ran, no service could be deployed
+  or stopped, including the cron service itself.
+- Cron runs wait for the configured retry delay. A failed run used to be tried
+  again at once, so all its attempts could be used up within seconds.
+- Changing an ordinary or background service to cron stops its old containers.
+  They used to keep running next to the schedule and kept their volume reserved.
+- A stop that failed because the container could not be stopped can be requested
+  again, from the console too. It used to be refused as already stopped while
+  the container kept running.
+- A deployment whose container could not be created gives its volume back. The
+  volume used to stay reserved until the worker restarted, which refused every
+  later deployment of the service.
 - Containers of a deleted service no longer make every log collection pass
   report an error.
 - Changeset, operation group and GitHub source reads retry transient

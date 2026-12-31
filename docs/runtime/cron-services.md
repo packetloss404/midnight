@@ -20,6 +20,18 @@ A new deployment of the service also starts its schedule again.
 Times that pass while the service is stopped are not made up for. After a
 restart, the next run starts at the next time in the schedule.
 
+## Failed runs
+
+A run that fails is tried again after the retry delay of the service, until its
+attempts are used up. The worker looks for due runs once a minute, so a retry
+can start up to a minute later than the delay says.
+
+## Changing a service to cron
+
+A service that ran containers of its own can become a cron service. The
+deployment that changes it first activates the schedule and then stops the
+containers of the deployment that it replaces.
+
 ## The run in progress
 
 The worker sends the container the normal stop signal and waits up to 30

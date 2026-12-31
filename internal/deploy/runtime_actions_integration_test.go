@@ -553,6 +553,55 @@ func TestContainerCleanupReleasesALeftoverVolume(t *testing.T) {
 	s.expectLease("after the removal", oldVolume, "restore_retained:detached")
 }
 
+// A stop that the host refused must not be the last one: the container still
+// runs, and only another stop can end it without starting or removing it.
+func TestAFailedStopCanBeRequestedAgain(t *testing.T) {
+	t.Parallel()
+	s := newActionStack(t)
+	id := s.deployment("web", "web")
+	s.host.set(id, true)
+	s.host.fail(errors.New("host is unreachable"), nil, nil)
+	if err := s.run(id, deploy.RuntimeActionStop); err == nil || !strings.Contains(err.Error(), "host is unreachable") {
+		t.Fatalf("stop error = %v, want the host error", err)
+	}
+	s.expectState("after the failed stop", id, "stopped/running")
+
+	s.host.fail(nil, nil, nil)
+	s.must(id, deploy.RuntimeActionStop)
+	s.expectState("after the second stop", id, "stopped/stopped")
+	if s.host.isRunning(id) {
+		t.Fatal("the container still runs after the stop succeeded")
+	}
+	if _, err := s.commit(id, deploy.RuntimeActionStop); !errors.Is(err, api.ErrDeploymentActionConflict) {
+		t.Fatalf("a third stop = %v, want a conflict", err)
+	}
+}
+
+func TestCronRetryWaitsForItsDelay(t *testing.T) {
+	t.Parallel()
+	s := newActionStack(t)
+	s.cronDeployment("job", "job") // three attempts, ten seconds apart
+	s.host.exitCode = 3
+	s.advance(cronPeriod)
+	s.runDue()
+	s.advance(9 * time.Second)
+	s.runDue()
+	if got := s.host.attemptsStarted(); got != 1 {
+		t.Fatalf("started %d attempts before the retry delay passed, want 1", got)
+	}
+	s.advance(time.Second)
+	s.runDue()
+	if got := s.host.attemptsStarted(); got != 2 {
+		t.Fatalf("started %d attempts once the retry delay passed, want 2", got)
+	}
+	s.advance(10 * time.Second)
+	s.runDue()
+	s.expectRuns("after the last attempt", "job", "failed:"+string(failurecodes.PredeployFailed))
+	if got := s.host.attemptsStarted(); got != 3 {
+		t.Fatalf("started %d attempts, want 3", got)
+	}
+}
+
 func TestStoppedCronDeploymentStartsNoRunUntilItIsRestarted(t *testing.T) {
 	t.Parallel()
 	s := newActionStack(t)

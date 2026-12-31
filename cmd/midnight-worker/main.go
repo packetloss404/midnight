@@ -534,6 +534,27 @@ func normalizeWorkerConfig(cfg *workerConfig) {
 	cfg.TCPProxyController = strings.TrimSpace(cfg.TCPProxyController)
 }
 
+// startCronSchedule evaluates the cron schedules now and at every interval, in
+// the background. A pass takes as long as the run it observes and fails when a
+// run cannot be observed. Neither may hold up or end the worker start, because
+// stopping the service of that run takes a running worker.
+func startCronSchedule(ctx context.Context, interval time.Duration, runDue func(context.Context) error, report func(error)) {
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			if err := runDue(ctx); err != nil && ctx.Err() == nil {
+				report(err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+}
+
 func serveWorker(ctx context.Context, cfg workerConfig) error {
 	loaded, err := loadWorkerDSN(cfg)
 	if err != nil {
@@ -655,23 +676,9 @@ func serveWorker(ctx context.Context, cfg workerConfig) error {
 		// Cron execution is intentionally independent of the deploy queue:
 		// cursor/occurrence rows are the durable work source after activation.
 		// A restart simply observes any retained deterministic one-off.
-		if err := cronExecutor.RunDue(ctx); err != nil {
-			return fmt.Errorf("initial cron execution: %w", err)
-		}
-		go func() {
-			ticker := time.NewTicker(time.Minute)
-			defer ticker.Stop()
-			for {
-				if err := cronExecutor.RunDue(ctx); err != nil && ctx.Err() == nil {
-					fmt.Fprintf(os.Stderr, "cron execution failed: %v\n", err)
-				}
-				select {
-				case <-ctx.Done():
-					return
-				case <-ticker.C:
-				}
-			}
-		}()
+		startCronSchedule(ctx, time.Minute, cronExecutor.RunDue, func(err error) {
+			fmt.Fprintf(os.Stderr, "cron execution failed: %v\n", err)
+		})
 	} else if cfg.RuntimeBackend == "docker" {
 		return errors.New("Docker runtime does not implement crash-safe predeploy execution")
 	}

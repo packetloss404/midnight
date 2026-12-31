@@ -39,9 +39,14 @@ func TestRuntimeActionStopAndRestartKeepTheirGuards(t *testing.T) {
 	if err := validateRuntimeActionTransition(deploy.RuntimeActionStop, running); err != nil {
 		t.Fatalf("stop on a running active deployment: %v", err)
 	}
-	stopped := DeploymentRecord{ID: "dep_1", Active: true, RuntimeDesiredState: "stopped"}
+	stopped := DeploymentRecord{ID: "dep_1", Active: true, RuntimeDesiredState: "stopped", RuntimeObservedState: "stopped"}
 	if err := validateRuntimeActionTransition(deploy.RuntimeActionStop, stopped); err == nil {
-		t.Fatal("stop must still require a running deployment")
+		t.Fatal("stop must refuse a deployment that is confirmed stopped")
+	}
+	// A stop that failed at the host leaves the intent behind, not the result.
+	unconfirmed := DeploymentRecord{ID: "dep_1", Active: true, RuntimeDesiredState: "stopped", RuntimeObservedState: "running"}
+	if err := validateRuntimeActionTransition(deploy.RuntimeActionStop, unconfirmed); err != nil {
+		t.Fatalf("stop must be repeatable until it is confirmed: %v", err)
 	}
 	inactive := DeploymentRecord{ID: "dep_0", Active: false, RuntimeDesiredState: "running"}
 	if err := validateRuntimeActionTransition(deploy.RuntimeActionStop, inactive); err == nil {

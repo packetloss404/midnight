@@ -267,7 +267,10 @@ func TestExecutorMarksDefaultTargetPortAsInferred(t *testing.T) {
 
 func TestExecutorActivatesCronWithoutSchedulingServiceContainer(t *testing.T) {
 	calls := []string{}
-	rt := &fakeActivationRuntime{calls: &calls, pull: verifiedPull(), target: readyTarget()}
+	rt := &fakeActivationRuntime{
+		calls: &calls, pull: verifiedPull(), target: readyTarget(),
+		deploymentInstances: []string{"dep-1-r0", "dep-1-r1"},
+	}
 	cfg := serviceconfig.Default("prj-1", "api", "prod")
 	cfg.RuntimeKind, cfg.CronSchedule = serviceconfig.RuntimeKindCron, "*/5 * * * *"
 	cfg.StartCommand = "bin/job"
@@ -288,11 +291,80 @@ func TestExecutorActivatesCronWithoutSchedulingServiceContainer(t *testing.T) {
 	if err != nil || !out.Succeeded {
 		t.Fatalf("Execute() = %+v, %v", out, err)
 	}
-	if len(rt.scheduleRequests) != 0 || len(calls) != 0 {
-		t.Fatalf("runtime calls=%+v schedules=%+v, want no service runtime work", calls, rt.scheduleRequests)
+	// The replaced deployment may have been an ordinary service or a worker.
+	// Nothing else stops its containers.
+	if len(rt.scheduleRequests) != 0 || !reflect.DeepEqual(calls, []string{"drain", "drain"}) {
+		t.Fatalf("runtime calls=%+v schedules=%+v, want only the previous replicas drained", calls, rt.scheduleRequests)
+	}
+	for ordinal, call := range rt.drainCalls {
+		if want := "dep-1-r" + strconv.Itoa(ordinal); call.deploymentID != "dep-1" || call.instanceID != want {
+			t.Fatalf("drain call %d = %+v, want %s", ordinal, call, want)
+		}
 	}
 	if cron.candidate.DeploymentID != "dep-2" || cron.snapshot.SHA256 != strings.Repeat("d", 64) {
 		t.Fatalf("cron activation = %+v %+v", cron.candidate, cron.snapshot)
+	}
+}
+
+// A cron service mounts no volumes, so the replaced service must give its
+// volume back for a later deployment that needs it again.
+func TestExecutorReleasesTheVolumeOfAServiceThatBecomesCron(t *testing.T) {
+	ctx := context.Background()
+	for _, test := range []struct {
+		name     string
+		drainErr error
+		want     volume.AttachmentStatus
+	}{
+		{"stopped", nil, volume.AttachmentDetached},
+		{"still running", errors.New("host is unreachable"), volume.AttachmentActive},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			calls := []string{}
+			rt := &fakeActivationRuntime{
+				calls: &calls, pull: verifiedPull(), target: readyTarget(), errs: map[string]error{"drain": test.drainErr},
+			}
+			store := volume.NewMemoryStore()
+			vol, err := store.Create(ctx, volume.VolumeCreateInput{
+				ProjectID: "prj-1", EnvironmentID: "prod", ServiceID: "api", Name: "data", MountPath: "/data",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			manager := volume.NewManager(store, volume.NewDockerDriver(&deployVolumeClient{volumes: map[string]volume.DockerInfo{}}))
+			if _, err := manager.EnsureForDeployment(ctx, volume.DeploymentAttachments{
+				DeploymentID: "dep-1", InstanceID: "dep-1-r0", ProjectID: "prj-1", EnvironmentID: "prod", ServiceID: "api", Replicas: 1,
+				Attachments: []volume.AttachmentInput{{VolumeID: vol.ID, MountPath: "/data"}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			cfg := serviceconfig.Default("prj-1", "api", "prod")
+			cfg.RuntimeKind, cfg.CronSchedule = serviceconfig.RuntimeKindCron, "*/5 * * * *"
+			cfg.StartCommand = "bin/job"
+			cfg.RestartPolicy, cfg.HealthKind, cfg.Replicas = serviceconfig.RestartNo, serviceconfig.HealthNone, 1
+			executor := Executor{
+				Runtime: rt, Promoter: &fakePromoter{calls: &calls}, Operations: &fakeOperationUpdater{},
+				Cron: &fakeCronActivator{}, Volumes: manager,
+				Configuration: fakeConfigResolver{snapshot: serviceconfig.Snapshot{Config: cfg, SHA256: strings.Repeat("d", 64)}},
+			}
+			job := deployJob()
+			var payload DeployJobPayload
+			if err := json.Unmarshal(job.Payload, &payload); err != nil {
+				t.Fatal(err)
+			}
+			payload.Route.Public = false
+			job.Payload, _ = json.Marshal(payload)
+			// The schedule is active either way, so the deployment succeeds.
+			if out, err := executor.Execute(ctx, job); err != nil || !out.Succeeded {
+				t.Fatalf("Execute() = %+v, %v", out, err)
+			}
+			attachments, err := store.ListAttachments(ctx, vol.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(attachments) != 1 || attachments[0].Status != test.want {
+				t.Fatalf("attachments = %+v, want one %s", attachments, test.want)
+			}
+		})
 	}
 }
 
@@ -368,6 +440,9 @@ func TestExecutorFailsCronWhenAtomicCanonicalCommitFails(t *testing.T) {
 	out, err := executor.Execute(context.Background(), job)
 	if err == nil || out.Succeeded || !ops.failed {
 		t.Fatalf("Execute() = %+v, %v; want terminal activation failure", out, err)
+	}
+	if len(rt.drainCalls) != 0 {
+		t.Fatalf("drain calls = %+v, want the previous deployment left running", rt.drainCalls)
 	}
 	if cron.candidate.DeploymentID != "" {
 		t.Fatalf("legacy Cron.Activate was called with %+v", cron.candidate)
@@ -640,6 +715,39 @@ func TestExecutorLoadsDurableVolumeIntentIntoSchedule(t *testing.T) {
 		statuses["dep-1"] != volume.AttachmentDetached ||
 		statuses["dep-2"] != volume.AttachmentActive {
 		t.Fatalf("attachments = %+v, want previous detached and scheduler-proven candidate active", attachments)
+	}
+}
+
+// Docker can refuse to create the container. The volume must not stay reserved
+// for a deployment that has none, or every later deployment is refused.
+func TestExecutorReleasesVolumeWhenTheContainerCannotBeCreated(t *testing.T) {
+	ctx := context.Background()
+	calls := []string{}
+	rt := &fakeActivationRuntime{
+		calls: &calls, pull: verifiedPull(), target: readyTarget(),
+		errs: map[string]error{"schedule": errors.New("container create: refused")},
+	}
+	store := volume.NewMemoryStore()
+	vol, err := store.Create(ctx, volume.VolumeCreateInput{
+		ProjectID: "prj-1", EnvironmentID: "prod", ServiceID: "api",
+		Name: "data", MountPath: "/var/lib/api",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	executor := Executor{
+		Runtime: rt, Promoter: &fakePromoter{calls: &calls}, Operations: &fakeOperationUpdater{},
+		Volumes: volume.NewManager(store, volume.NewDockerDriver(&deployVolumeClient{volumes: map[string]volume.DockerInfo{}})),
+	}
+	if out, err := executor.Execute(ctx, deployJob()); err == nil || out.Succeeded {
+		t.Fatalf("Execute() = %+v, %v; want the create failure", out, err)
+	}
+	attachments, err := store.ListAttachments(ctx, vol.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(attachments) != 1 || attachments[0].Status != volume.AttachmentDetached {
+		t.Fatalf("attachments = %+v, want the reservation released", attachments)
 	}
 }
 

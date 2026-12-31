@@ -74,6 +74,23 @@ describe("deploymentActionState", () => {
       canStop: false,
     });
   });
+
+  it("offers stop again until the stop is confirmed", () => {
+    const stopping = {
+      id: "dep_active",
+      service_id: "svc_1",
+      operation_id: "op_active",
+      operation_state: "SUCCEEDED",
+      status: "ACTIVE",
+      active: true,
+      runtime_desired_state: "stopped",
+      runtime_observed_state: "running",
+    } satisfies DeploymentResource;
+    expect(deploymentActionState(stopping)).toMatchObject({ canStop: true, canRestart: true });
+    expect(
+      deploymentActionState({ ...stopping, runtime_observed_state: "stopped" }),
+    ).toMatchObject({ canStop: false, canRestart: true });
+  });
 });
 
 describe("deployment action REST surface", () => {
