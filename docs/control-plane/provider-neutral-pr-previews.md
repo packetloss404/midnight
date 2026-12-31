@@ -7,7 +7,9 @@ service-link, and commit authority into the durable webhook target.
 
 ## Lifecycle
 
-- `opened` and `reopened` create or restore the focused preview environment.
+- `opened` and `reopened` create or restore the focused preview environment. If
+  another environment took its slug while it was deleted, the restored one gets
+  a new slug.
 - `synchronize` refreshes its source commit, configuration, variables, and
   seven-day idle expiry.
 - `closed` starts convergent cleanup. Midnight withdraws routes, stops the

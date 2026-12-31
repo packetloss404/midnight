@@ -118,6 +118,13 @@ commit-bound evidence.
   which must not repeat a recorded run whose container is gone. It moves the
   clock instead of waiting 7 days, does not run the accepted rollback, and does
   not cover an installed worker.
+- **Names of deleted environments and volumes.**
+  `TestDeletedVolumeNameIsReusableWithoutItsData` creates, deletes and creates a
+  volume again against PostgreSQL and a real Docker engine: each new volume is
+  empty, and the first one still holds its data. Other PostgreSQL tests cover
+  volume names and environment slugs over the API, a changeset, a reopened
+  preview whose slug was taken, and reversing migration 0074 with duplicate
+  names. The upgrade has not been checked on an installed host.
 - **Per-service CPU and memory limits.** Unit and PostgreSQL tests cover
   bounds, compare-and-swap writes, deployment snapshots, environment and
   preview copies, cron runs, and snapshots created before the fields existed.

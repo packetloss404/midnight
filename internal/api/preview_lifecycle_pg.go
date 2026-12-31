@@ -328,10 +328,8 @@ func (c *PostgresGitHubPreviewLifecycle) preparePullRequestInTx(
 			return PreviewPreparation{}, fmt.Errorf("create preview environment: %w", err)
 		}
 	} else {
-		if _, err := tx.Exec(ctx, `
-			UPDATE environments SET deleted_at=NULL,updated_at=$1,resource_version=resource_version+1
-			 WHERE id=$2 AND project_id=$3`, now, environmentID, intent.ProjectID); err != nil {
-			return PreviewPreparation{}, fmt.Errorf("restore preview environment: %w", err)
+		if err := restorePreviewEnvironmentInTx(ctx, tx, intent.ProjectID, environmentID, now); err != nil {
+			return PreviewPreparation{}, err
 		}
 		if err := tombstonePreviewVariablesInTx(ctx, tx, intent.ProjectID, environmentID, intent.ServiceID, now); err != nil {
 			return PreviewPreparation{}, err
@@ -543,6 +541,34 @@ func (s *PostgresEnvironmentDuplicator) copyPreviewVariables(ctx context.Context
 		versionCount += copied
 	}
 	return len(variables), versionCount, nil
+}
+
+// restorePreviewEnvironmentInTx makes the environment of an existing preview
+// live again. While it was deleted, another environment may have taken its slug,
+// for example the preview of the same pull request number in a repository that
+// was linked in between. The restored environment then gets a new slug.
+func restorePreviewEnvironmentInTx(ctx context.Context, tx *pg.Tx, projectID, environmentID string, now time.Time) error {
+	var slug string
+	var taken bool
+	if err := tx.QueryRow(ctx, `
+		SELECT e.slug, EXISTS (
+		           SELECT 1 FROM environments other
+		            WHERE other.project_id=e.project_id AND other.slug=e.slug
+		              AND other.id<>e.id AND other.deleted_at IS NULL)
+		  FROM environments e
+		 WHERE e.id=$1 AND e.project_id=$2
+		   FOR UPDATE OF e`, environmentID, projectID).Scan(&slug, &taken); err != nil {
+		return fmt.Errorf("lock preview environment: %w", err)
+	}
+	if taken {
+		slug = replacementPreviewSlug(slug, environmentID)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE environments SET slug=$1,deleted_at=NULL,updated_at=$2,resource_version=resource_version+1
+		 WHERE id=$3 AND project_id=$4`, slug, now, environmentID, projectID); err != nil {
+		return fmt.Errorf("restore preview environment: %w", err)
+	}
+	return nil
 }
 
 func (c *PostgresGitHubPreviewLifecycle) ensurePreviewRouteInTx(ctx context.Context, tx *pg.Tx, projectID, environmentID, serviceID string, now time.Time) (string, error) {
@@ -801,6 +827,19 @@ func previewEnvironmentSlug(number int, serviceSlug string) string {
 		value = strings.TrimRight(value[:63], "-")
 	}
 	return value
+}
+
+// replacementPreviewSlug appends the end of the environment ID to slug and stays
+// within 63 characters.
+func replacementPreviewSlug(slug, environmentID string) string {
+	suffix := environmentID
+	if len(suffix) > 8 {
+		suffix = suffix[len(suffix)-8:]
+	}
+	if limit := 63 - 1 - len(suffix); len(slug) > limit {
+		slug = slug[:limit]
+	}
+	return strings.TrimRight(slug, "-") + "-" + suffix
 }
 
 func (c *PostgresGitHubPreviewLifecycle) now() time.Time {

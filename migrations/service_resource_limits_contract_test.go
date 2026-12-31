@@ -43,8 +43,7 @@ func TestServiceResourceLimitsMigrationContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	manifest := string(manifestBytes)
-	if !strings.Contains(manifest, "schema_version: 73") ||
-		!strings.Contains(manifest, "- version: 73\n    name: service_resource_limits") {
+	if !strings.Contains(manifest, "- version: 73\n    name: service_resource_limits") {
 		t.Fatal("manifest does not register migration 73")
 	}
 }

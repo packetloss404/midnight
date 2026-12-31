@@ -29,8 +29,9 @@ and the approved npm name before a tag triggers publication.
 The September 2026 reports below document older artifacts. They do not
 establish the candidate's installation, health or recovery behavior.
 
-- Repository schema: 73 migrations (`0001`-`0073`), including durable instance
-  domain settings and service CPU and memory limits.
+- Repository schema: 74 migrations (`0001`-`0074`), including durable instance
+  domain settings, service CPU and memory limits, and reusable names of deleted
+  environments and volumes.
 - First-administrator setup, tenant-authorized agent tools and streaming,
   diagnosis worker wiring, intake image resolution, CLI help improvements,
   embedded console assets, and build/route/package repairs are committed.
@@ -150,7 +151,7 @@ internal/deploy/          deployment planning and execution contracts
 internal/queue/           PostgreSQL leased queues
 internal/secrets/         encrypted variable lifecycle
 internal/router/          durable Traefik publication
-migrations/               ordered SQL and manifest; schema version 73
+migrations/               ordered SQL and manifest; schema version 74
 api/openapi/              v1alpha and v1 contracts plus generated views
 pkg/midnightctl/          generated Go API client
 web-next/                 active React/Vite console

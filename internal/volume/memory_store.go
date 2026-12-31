@@ -88,7 +88,7 @@ func (s *MemoryStore) Create(ctx context.Context, in VolumeCreateInput) (Volume,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, v := range s.volumes {
-		if v.Status == StatusDeleted {
+		if v.Status == StatusSoftDeleted || v.Status == StatusDeleted {
 			continue
 		}
 		if v.ServiceID == in.ServiceID && v.EnvironmentID == in.EnvironmentID && v.Name == in.Name {

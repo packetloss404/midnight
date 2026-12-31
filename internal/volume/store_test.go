@@ -61,11 +61,19 @@ func TestMemoryStoreCreateRejectsDuplicateName(t *testing.T) {
 		Name:          "data",
 		SizeBytes:     1024,
 	}
-	if _, err := s.Create(ctx, in); err != nil {
+	first, err := s.Create(ctx, in)
+	if err != nil {
 		t.Fatalf("Create1: %v", err)
 	}
 	if _, err := s.Create(ctx, in); !errors.Is(err, ErrVolumeConflict) {
 		t.Fatalf("Create2 err = %v, want ErrVolumeConflict", err)
+	}
+	if err := s.Delete(ctx, first.ID); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	second, err := s.Create(ctx, in)
+	if err != nil || second.ID == first.ID {
+		t.Fatalf("Create after delete = %s err=%v, want a new volume", second.ID, err)
 	}
 }
 

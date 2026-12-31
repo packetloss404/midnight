@@ -20,7 +20,7 @@ The candidate incorporates dependency fixes covering Dependabot PRs
 module graph, lockfile and advisory scans before closing superseded updates.
 These references record dependency selection, not PR merges.
 
-Schema 73 is current. The [deployment ledger](docs/deployment-readiness.md)
+Schema 74 is current. The [deployment ledger](docs/deployment-readiness.md)
 scopes September installation, source, DNS and edge HTTPS observations to
 their original artifacts. Use [feature verification](docs/feature-verification.md)
 to distinguish contract tests from browser, durable and installed evidence.

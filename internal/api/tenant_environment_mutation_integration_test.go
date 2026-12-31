@@ -589,6 +589,29 @@ func TestTenantEnvironmentMutationAuthorizationReplayRollbackAndRetryIdentity(t 
 			duplicateAuditRows,
 		)
 	}
+
+	// The slug of a deleted environment is free again, also when several deleted
+	// environments had it. Each new environment is a different one.
+	reuseBody := `{"project_id":"prj_environment_a","slug":"reused","name":"Reused","tier":"development","is_protected":false}`
+	coordinator.IDFactory = defaultResourceID
+	seenIDs := map[orailtypes.ID]bool{}
+	for _, key := range []string{"environment-reuse-1", "environment-reuse-2", "environment-reuse-3"} {
+		created := postEnvironment(aliceFirst.AccessToken, key, reuseBody)
+		var environment Environment
+		if err := json.Unmarshal([]byte(created.Body), &environment); err != nil || created.Code != http.StatusCreated {
+			t.Fatalf("%s create=%#v err=%v", key, created, err)
+		}
+		if seenIDs[environment.ID] {
+			t.Fatalf("%s reuses environment ID %s", key, environment.ID)
+		}
+		seenIDs[environment.ID] = true
+		if again := postEnvironment(aliceFirst.AccessToken, key+"-live", reuseBody); again.Code != http.StatusConflict {
+			t.Fatalf("%s duplicate of a live environment=%#v", key, again)
+		}
+		if err := stack.EnvironmentStore.DeleteEnvironment(ctx, environment.ID); err != nil {
+			t.Fatalf("%s delete: %v", key, err)
+		}
+	}
 }
 
 type tenantEnvironmentMutationHTTPResponse struct {

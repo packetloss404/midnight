@@ -224,10 +224,11 @@ These commands derive the key from the request instead: `project create`,
 delete a project, volume policy, monitor, custom domain or TCP proxy by its ID.
 Within 24 hours, an identical request returns the first result.
 
-The slug of a deleted environment and the name of a deleted volume stay
-reserved. Creating the volume again fails with `409 RESOURCE_CONFLICT`. An
-identical `environment create` reports the deleted environment for 24 hours and
-fails the same way after that.
+The slug of a deleted environment and the name of a deleted volume can be used
+again. The new volume starts empty: the data of the deleted one stays on the
+server's disk, but is not attached to it. For 24 hours an identical
+`environment create` still reports the deleted environment. To create a new one
+sooner, pass a new `--idempotency-key`.
 
 ## Deployment paths
 

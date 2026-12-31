@@ -446,15 +446,15 @@ func TestTenantEnvironmentUpdateAuthorizationReplayCASConflictAndRollback(t *tes
 		slugReplay.Replayed != "true" {
 		t.Fatalf("slug conflict=%#v replay=%#v", slugConflict, slugReplay)
 	}
-	deletedSlugConflict := patchEnvironment(
+	deletedSlugReuse := patchEnvironment(
 		aliceFirst.AccessToken,
 		"environment-update-deleted-slug",
 		"env_update_slug_source",
 		`{"expected_version":1,"slug":"retired"}`,
 	)
-	if deletedSlugConflict.Code != http.StatusConflict ||
-		!strings.Contains(deletedSlugConflict.Body, `"conflict":"slug"`) {
-		t.Fatalf("deleted slug conflict=%#v", deletedSlugConflict)
+	if deletedSlugReuse.Code != http.StatusOK ||
+		!strings.Contains(deletedSlugReuse.Body, `"slug":"retired"`) {
+		t.Fatalf("take the slug of a deleted environment=%#v", deletedSlugReuse)
 	}
 
 	concurrentBody := `{"expected_version":1,"name":"Concurrent updated"}`

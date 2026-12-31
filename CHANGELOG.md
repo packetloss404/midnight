@@ -63,11 +63,9 @@ package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
   custom domains, linking and unlinking a GitHub source, and adding or deleting
   a domain with recovery credentials. Creating a service, volume, backup
   policy, TCP proxy or monitor that still exists now fails with
-  `409 RESOURCE_CONFLICT` instead of repeating the old success. So does reusing
-  the name of a deleted volume or the slug of a deleted environment, which the
-  server keeps reserved. A retry after a lost connection still counts as the
-  same request, and so does one after an error from a proxy in front of the
-  server. See
+  `409 RESOURCE_CONFLICT` instead of repeating the old success. A retry after a
+  lost connection still counts as the same request, and so does one after an
+  error from a proxy in front of the server. See
   [repeating a command](cmd/midnight/README.md#repeating-a-command).
 - `midnight up` starts a new deployment every time, even if no file changed.
   For 24 hours, a repeat with the same files used to report the earlier
@@ -80,6 +78,12 @@ package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
 - Signed-in users can create a service with the slug of a deleted one again. The
   server looked for the slug among deleted services too and refused with
   `409 RESOURCE_CONFLICT`. Requests with an operator token were not affected.
+- The slug of a deleted environment and the name of a deleted volume can be used
+  again. The server kept both reserved forever. A new volume starts empty and
+  never uses the data of the deleted one, which stays on the server's disk. The
+  name of a volume that a restore replaced stays taken until that volume is
+  deleted. If another environment has taken the slug of a closed pull request
+  preview, reopening the pull request restores the preview under a new slug.
 - An operator token that reads the logs of a stop, restart or remove operation
   gets the build, runtime and HTTP logs of the deployment it acts on, as
   signed-in users do. `GET /api/v1alpha/operations/{id}/logs` used to return
@@ -158,7 +162,8 @@ package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
 **Upgrade and known issues**
 
 Relative to the December 12 public baseline, this candidate adds database
-migration 0073 for service CPU and memory limits. Preserve the database,
+migration 0073 for service CPU and memory limits and migration 0074 for reusing
+the names of deleted environments and volumes. Preserve the database,
 configuration and keys before upgrading. An older binary cannot verify a
 deployment that was created with a limit. Drain outstanding changes, verify the package and follow
 the [install path](docs/install/operator-install-path.md). For rollback,

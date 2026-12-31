@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -305,6 +306,49 @@ func TestEnvironmentChangesetRefreshAtomicApplyReplayAndRedaction(t *testing.T) 
 	}
 	if err := pool.QueryRow(ctx, `SELECT quantity FROM usage_events WHERE workspace_id='wrk_changeset' AND dimension='volume_count' AND value_kind='gauge' ORDER BY sequence DESC LIMIT 1`).Scan(&volumeGauge); err != nil || volumeGauge != 1 {
 		t.Fatalf("volume gauge after neutral swap=%d err=%v", volumeGauge, err)
+	}
+
+	// "data" is deleted now, so a changeset can create it again. The name of a
+	// volume that a restore replaced stays taken, and the review says so.
+	syncDraft := func(key string, changes ...EnvironmentChangesetInput) EnvironmentChangeset {
+		t.Helper()
+		body, err := json.Marshal(configSyncDocument{APIVersion: "midnight/v1alpha", EnvironmentID: "env_changeset", ExpectedRevision: int64Pointer(0), Changes: changes})
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := doRouterRequest(handler, http.MethodPost, v1alphaPrefix+"/config/sync", string(body), map[string]string{"Authorization": "Bearer " + login.AccessToken, "Idempotency-Key": key, "If-Match": `"0"`})
+		var out EnvironmentChangesetView
+		if err := json.Unmarshal(response.Body.Bytes(), &out); err != nil || response.Code != http.StatusOK || out.Changeset == nil {
+			t.Fatalf("%s status=%d err=%v body=%s", key, response.Code, err, response.Body.String())
+		}
+		return *out.Changeset
+	}
+	addData := EnvironmentChangesetInput{Kind: "storage", Operation: "add", ServiceID: "svc_changeset", Name: "data", Storage: &EnvironmentStorageSpec{SizeBytes: 1 << 30, MountPath: "/data"}}
+	var cacheID string
+	var cacheVersion int64
+	if err := pool.QueryRow(ctx, `SELECT id,resource_version FROM volumes WHERE project_id='prj_changeset' AND name='cache'`).Scan(&cacheID, &cacheVersion); err != nil {
+		t.Fatal(err)
+	}
+	recreate := syncDraft("changeset-sync-recreate-1",
+		EnvironmentChangesetInput{Kind: "storage", Operation: "remove", ServiceID: "svc_changeset", TargetID: cacheID, Name: "cache", ExpectedVersion: int64Pointer(cacheVersion)}, addData)
+	recreateApply := doRouterRequest(handler, http.MethodPost, v1alphaPrefix+"/environments/env_changeset/changeset/apply",
+		fmt.Sprintf(`{"expected_revision":%d}`, recreate.Revision),
+		map[string]string{"Authorization": "Bearer " + login.AccessToken, "Idempotency-Key": "changeset-apply-recreate-1", "If-Match": fmt.Sprintf(`"%d"`, recreate.Revision)})
+	if recreateApply.Code != http.StatusOK {
+		t.Fatalf("recreate apply status=%d body=%s", recreateApply.Code, recreateApply.Body.String())
+	}
+	var recreatedID string
+	if err := pool.QueryRow(ctx, `SELECT id FROM volumes WHERE project_id='prj_changeset' AND name='data' AND status='provisioning'`).Scan(&recreatedID); err != nil || recreatedID == volumeID {
+		t.Fatalf("recreated volume=%q err=%v, want a new volume instead of %q", recreatedID, err, volumeID)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE volumes SET status='restore_retained' WHERE id=$1`, recreatedID); err != nil {
+		t.Fatal(err)
+	}
+	refused := syncDraft("changeset-sync-retained-1", addData)
+	refusedReview := doRouterRequest(handler, http.MethodPost, v1alphaPrefix+"/environments/env_changeset/changeset/validate",
+		fmt.Sprintf(`{"expected_revision":%d}`, refused.Revision), map[string]string{"Authorization": "Bearer " + login.AccessToken})
+	if refusedReview.Code != http.StatusOK || !strings.Contains(refusedReview.Body.String(), "volume data already exists") {
+		t.Fatalf("review with the name of a retained volume status=%d body=%s", refusedReview.Code, refusedReview.Body.String())
 	}
 }
 

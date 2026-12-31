@@ -1137,7 +1137,7 @@ func (c *PostgresTenantMutationCoordinator) validateEnvironmentStorageChangeInTx
 	}
 	if item.Operation == "add" {
 		var count int
-		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM volumes WHERE project_id=$1 AND environment_id=$2 AND service_id=$3 AND name=$4 AND status NOT IN ('soft_deleted','deleted','restore_retained')`, changeset.ProjectID, changeset.EnvironmentID, item.ServiceID, item.Name).Scan(&count); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM volumes WHERE project_id=$1 AND environment_id=$2 AND service_id=$3 AND name=$4 AND status NOT IN ('soft_deleted','deleted')`, changeset.ProjectID, changeset.EnvironmentID, item.ServiceID, item.Name).Scan(&count); err != nil {
 			return nil, err
 		}
 		if count > 0 {

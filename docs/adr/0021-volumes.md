@@ -71,6 +71,11 @@ For self-host single-host Midnight (Phase 1 alpha):
    on it (Sprint 4 / S4-08) has not been built: the Docker volume and its
    data stay on disk, and no API restores a deleted volume.
 
+   Since migration 0074 the name of a deleted volume can be used again. The
+   Docker volume is named after the volume ID, so the new volume starts empty.
+   A `restore_retained` volume is not deleted and keeps its name. It is the only
+   copy of the data from before the restore.
+
 9. **Size enforcement is advisory**: the default Docker `local` driver
    does NOT enforce a per-volume size limit. Midnight records the
    declared size on the `volumes` row and on the Docker volume label

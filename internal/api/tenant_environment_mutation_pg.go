@@ -141,7 +141,8 @@ func (c *PostgresTenantMutationCoordinator) createEnvironmentInTx(
 		SELECT id
 		FROM environments
 		WHERE project_id=$1
-		  AND slug=$2`,
+		  AND slug=$2
+		  AND deleted_at IS NULL`,
 		projectID,
 		environment.Slug,
 	).Scan(&existingEnvironmentID)

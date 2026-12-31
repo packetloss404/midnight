@@ -231,6 +231,50 @@ func TestGitHubPreviewLifecycleCreatesIsolatesAttachesAndCleansUp(t *testing.T) 
 	if err := pool.QueryRow(ctx, `SELECT deleted_at FROM environments WHERE id=$1`, forkPrepared.EnvironmentID).Scan(&deletedAt); err != nil || deletedAt == nil {
 		t.Fatalf("expired environment deleted_at=%v err=%v", deletedAt, err)
 	}
+
+	// The slug of the deleted preview environment is free now. Reopening the pull
+	// request after another environment took it must still restore the preview.
+	previewSlug := func() string {
+		t.Helper()
+		var slug string
+		if err := pool.QueryRow(ctx, `SELECT slug FROM environments WHERE id=$1 AND deleted_at IS NULL`, forkPrepared.EnvironmentID).Scan(&slug); err != nil {
+			t.Fatalf("read live preview environment: %v", err)
+		}
+		return slug
+	}
+	originalSlug := previewEnvironmentSlug(43, "web")
+	other, err := resources.CreateEnvironment(ctx, Environment{ProjectID: project.ID, Slug: originalSlug})
+	if err != nil {
+		t.Fatalf("take the slug of the deleted preview: %v", err)
+	}
+	reopened, err := lifecycle.PreparePullRequest(ctx, forkIntent)
+	if err != nil || reopened != forkPrepared {
+		t.Fatalf("reopened preview=%#v err=%v, want %#v", reopened, err, forkPrepared)
+	}
+	wantSlug := replacementPreviewSlug(originalSlug, forkPrepared.EnvironmentID)
+	if got := previewSlug(); got != wantSlug || !serviceSlugPattern.MatchString(got) {
+		t.Fatalf("reopened preview slug=%q, want %q", got, wantSlug)
+	}
+	if current, err := resources.GetEnvironment(ctx, other.ID); err != nil || current.Slug != originalSlug {
+		t.Fatalf("environment that took the slug=%#v err=%v", current, err)
+	}
+	// A refresh of the live preview keeps its slug.
+	forkIntent.SHA, forkIntent.Preview.HeadSHA = strings.Repeat("d", 40), strings.Repeat("d", 40)
+	if _, err := lifecycle.PreparePullRequest(ctx, forkIntent); err != nil {
+		t.Fatalf("refresh reopened preview: %v", err)
+	}
+	if got := previewSlug(); got != wantSlug {
+		t.Fatalf("refreshed preview slug=%q, want %q", got, wantSlug)
+	}
+}
+
+func TestReplacementPreviewSlugStaysValid(t *testing.T) {
+	for _, slug := range []string{"pr-7-web", strings.Repeat("a", 63), strings.Repeat("a", 53) + "-" + strings.Repeat("b", 9)} {
+		got := replacementPreviewSlug(slug, "env_0123456789abcdef0123")
+		if !serviceSlugPattern.MatchString(got) || len(got) > 63 || !strings.HasSuffix(got, "-cdef0123") {
+			t.Errorf("replacementPreviewSlug(%q) = %q", slug, got)
+		}
+	}
 }
 
 // TestGitHubPreviewLifecycleSkipsCronAndBackgroundServices covers previews that
