@@ -125,4 +125,26 @@ func TestTenantServiceDeleteAcceptsTheVersionAHumanSessionRead(t *testing.T) {
 	if gone.Code != http.StatusNotFound {
 		t.Fatalf("read after delete = %d %s, want 404", gone.Code, gone.Body.String())
 	}
+
+	// The deleted row stays in the table and must not keep its slug.
+	create := func(key string) (int, Service) {
+		t.Helper()
+		response := doRouterRequest(handler, http.MethodPost, v1alphaPrefix+"/services",
+			`{"project_id":"prj_delete","slug":"web"}`,
+			map[string]string{"Authorization": authorization, "Idempotency-Key": key})
+		var created Service
+		if response.Code == http.StatusCreated {
+			if err := json.Unmarshal(response.Body.Bytes(), &created); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return response.Code, created
+	}
+	if status, created := create("create-again"); status != http.StatusCreated ||
+		created.ID == "" || created.ID == "svc_delete" {
+		t.Fatalf("create after delete = %d %q, want 201 with a new id", status, created.ID)
+	}
+	if status, _ := create("create-duplicate"); status != http.StatusConflict {
+		t.Fatalf("create while the slug is in use = %d, want 409", status)
+	}
 }

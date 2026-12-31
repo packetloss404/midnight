@@ -69,6 +69,9 @@ package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
   same request, and so does one after an error from a proxy in front of the
   server. See
   [repeating a command](cmd/midnight/README.md#repeating-a-command).
+- Signed-in users can create a service with the slug of a deleted one again. The
+  server looked for the slug among deleted services too and refused with
+  `409 RESOURCE_CONFLICT`. Requests with an operator token were not affected.
 - An operator token that reads the logs of a stop, restart or remove operation
   gets the build, runtime and HTTP logs of the deployment it acts on, as
   signed-in users do. `GET /api/v1alpha/operations/{id}/logs` used to return

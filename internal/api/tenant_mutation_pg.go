@@ -356,7 +356,8 @@ func (c *PostgresTenantMutationCoordinator) createServiceInTx(
 		SELECT id
 		FROM services
 		WHERE project_id=$1
-		  AND slug=$2`,
+		  AND slug=$2
+		  AND deleted_at IS NULL`,
 		projectID,
 		service.Slug,
 	).Scan(&existingServiceID)
