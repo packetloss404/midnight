@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -273,15 +274,15 @@ func initResolveEnvironment(
 		return cliEnvironment{}, cliUsageExitCode
 	}
 	body := map[string]any{"project_id": project.ID, "slug": wanted, "name": wanted, "tier": "production"}
-	key, err := resolveMutationIdempotencyKey("", api.token, "init-environment-create", http.MethodPost, "/api/v1alpha/environments", body)
-	if err != nil {
-		fmt.Fprintf(stderr, "midnight init: prepare retry-safe request: %s\n", err)
-		return cliEnvironment{}, cliUsageExitCode
-	}
-	var created cliEnvironment
-	if _, err := api.doJSON(http.MethodPost, "/api/v1alpha/environments", body, key, &created); err != nil {
-		writeMutationFailure(stderr, "init environment create", err, key)
-		return cliEnvironment{}, 1
+	created, _, code := sendRepeatableMutation(api, repeatableMutation[cliEnvironment]{
+		Command: "init environment create", Operation: "init-environment-create",
+		Method: http.MethodPost, Path: "/api/v1alpha/environments", Body: body,
+		StillHolds: func(created cliEnvironment) (bool, error) {
+			return api.listContainsID("/api/v1alpha/environments?project_id="+url.QueryEscape(project.ID), created.ID)
+		},
+	}, stderr)
+	if code != 0 {
+		return cliEnvironment{}, code
 	}
 	fmt.Fprintf(stdout, "midnight init: created environment %s (%s)\n", created.Slug, created.ID)
 	return created, 0
@@ -331,15 +332,15 @@ func initResolveService(
 		return cliService{}, cliUsageExitCode
 	}
 	body := map[string]string{"project_id": project.ID, "slug": slug, "display_name": slug}
-	key, err := resolveMutationIdempotencyKey("", api.token, "init-service-create", http.MethodPost, "/api/v1alpha/services", body)
-	if err != nil {
-		fmt.Fprintf(stderr, "midnight init: prepare retry-safe request: %s\n", err)
-		return cliService{}, cliUsageExitCode
-	}
-	var created cliService
-	if _, err := api.doJSON(http.MethodPost, "/api/v1alpha/services", body, key, &created); err != nil {
-		writeMutationFailure(stderr, "init service create", err, key)
-		return cliService{}, 1
+	created, _, code := sendRepeatableMutation(api, repeatableMutation[cliService]{
+		Command: "init service create", Operation: "init-service-create",
+		Method: http.MethodPost, Path: "/api/v1alpha/services", Body: body,
+		StillHolds: func(created cliService) (bool, error) {
+			return api.listContainsID("/api/v1alpha/services?project_id="+url.QueryEscape(project.ID), created.ID)
+		},
+	}, stderr)
+	if code != 0 {
+		return cliService{}, code
 	}
 	fmt.Fprintf(stdout, "midnight init: created service %s (%s)\n", created.Slug, created.ID)
 	return created, 0

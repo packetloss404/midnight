@@ -196,6 +196,38 @@ parse as hidden aliases so existing scripts keep working.
 [docs/cli/flags.md](../../docs/cli/flags.md) for the canonical set, the
 framework flags, and the exit codes.
 
+## Repeating a command
+
+The server keeps an idempotency key for 24 hours and answers a repeated key
+with its first result. Most commands that change something therefore send a new
+random key each time, so the same command takes effect again after the state
+changed. For example, `service create` works again after `service delete`.
+
+If the outcome is unknown, for example after a lost connection or an error from
+a proxy in front of the server, the CLI keeps the key and exits with an error.
+Run the same command again and it counts as the same request. If the resource
+was deleted in the meantime, most create commands send a new request instead of
+reporting the old result.
+
+A kept key is a file in `midnight/pending-mutations` in the user's cache
+directory. It holds only the random key, and its name is a hash. Set
+`MIDNIGHT_CLI_MUTATION_JOURNAL_DIR` to use another directory, for example in a
+container without a home directory. With `--idempotency-key` the CLI writes no
+file, and every use of that key within 24 hours returns the first result.
+
+These commands derive the key from the request instead: `project create`,
+`environment create`, `environment update`, `variable set`, `variable update`,
+`variable delete`, `service config put`, `monitor channel create`,
+`monitor subscribe`, `volume restore apply`, `up`, `cancel`, and the commands
+that delete a project, volume policy, monitor, custom domain or TCP proxy by
+its ID. Within 24 hours, an identical request returns the first result. To set
+a variable again after deleting it, pass a new `--idempotency-key`.
+
+The slug of a deleted environment and the name of a deleted volume stay
+reserved. Creating the volume again fails with `409 RESOURCE_CONFLICT`. An
+identical `environment create` reports the deleted environment for 24 hours and
+fails the same way after that.
+
 ## Deployment paths
 
 Use `midnight up` for a linked local directory. It creates a deterministic
@@ -293,8 +325,8 @@ configuration copy, and runtime application remain recovery-only or separately
 gated even though the shared CLI retains recovery commands.
 
 `midnight environment create` accepts `--idempotency-key`. When omitted, the
-CLI generates a non-empty request key using the same convention as project and
-service creation. If a response is lost or uncertain, retry with the same
+CLI derives a non-empty request key from the exact request, as project creation
+does. If a response is lost or uncertain, retry with the same
 explicit key and unchanged arguments rather than starting a new mutation:
 
 ```sh
@@ -414,11 +446,11 @@ list/add/delete and print an explicit recovery notice; the typed `domain get`
 view is human-only. Project automation credentials cannot manage domains.
 
 The GitHub source commands use only the tenant routes; they never fall back to
-installation-global recovery routes. Pass a fixed `--idempotency-key` when
-retrying the same source link or unlink after an uncertain response. Human
-sessions can submit content-addressed `up` or digest-pinned image deploys, read
-tenant-scoped progress, and use the exact REST-backed redeploy, rollback,
-restart, stop, and remove actions. A managed `midn_sa_` credential can submit
+installation-global recovery routes. After an uncertain response, run the same
+source link or unlink again; see [Repeating a command](#repeating-a-command).
+Human sessions can submit content-addressed `up` or digest-pinned image
+deploys, read tenant-scoped progress, and use the exact REST-backed redeploy,
+rollback, restart, stop, and remove actions. A managed `midn_sa_` credential can submit
 project-scoped automation deploys but cannot use deployment-action or
 operation-cancel routes. Cancellation withdraws unleased work immediately and
 asks a leased build/deploy worker to stop at a named safe point before traffic

@@ -117,16 +117,21 @@ func runTCPProxyCreate(args []string, stdout, stderr io.Writer) int {
 		"allowed_source_cidrs": append([]string{}, allowed...),
 	}
 	path := "/api/v1alpha/tcp-proxies"
-	resolvedKey, err := resolveMutationIdempotencyKey(*key, client.token, "tcp-proxy-create", http.MethodPost, path, request)
-	if err != nil {
-		fmt.Fprintf(stderr, "midnight tcp-proxy create: resolve idempotency key: %s\n", err)
-		return 64
-	}
-	var value cliTCPProxy
-	raw, err := client.doJSON(http.MethodPost, path, request, resolvedKey, &value)
-	if err != nil {
-		writeMutationFailure(stderr, "tcp-proxy create", err, resolvedKey)
-		return 1
+	value, raw, code := sendRepeatableMutation(client, repeatableMutation[cliTCPProxy]{
+		Command: "tcp-proxy create", ExplicitKey: *key, Operation: "tcp-proxy-create",
+		Method: http.MethodPost, Path: path, Body: request,
+		StillHolds: func(created cliTCPProxy) (bool, error) {
+			// A withdrawn endpoint can still be read; it is only not wanted.
+			var current cliTCPProxy
+			_, err := client.doJSON(http.MethodGet, path+"/"+url.PathEscape(created.ID), nil, "", &current)
+			if cliNotFound(err) {
+				return false, nil
+			}
+			return current.DesiredEnabled, err
+		},
+	}, stderr)
+	if code != 0 {
+		return code
 	}
 	if code, done := renderCLIRawDocument(stdout, stderr, cfg.JSON, raw); done {
 		return code
@@ -260,7 +265,7 @@ func defineTCPProxyCreateFlags(fs *flag.FlagSet) tcpProxyCreateFlags {
 		hostname:      fs.String("hostname", "", "descriptive TCP hostname; DNS remains operator-managed"),
 		externalPort:  fs.Int("external-port", 0, "requested external port; zero allocates one"),
 		backendPort:   fs.Int("target-port", 0, "internal TCP port on the ready active deployment"),
-		key:           cliIdempotencyKeyFlag(fs, "stable retry key (derived from the exact create intent when omitted)"),
+		key:           cliIdempotencyKeyFlag(fs, "stable retry key (a pending attempt is reused when omitted)"),
 	}
 }
 

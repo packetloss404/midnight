@@ -320,16 +320,15 @@ func runMonitorCreate(args []string, stdout, stderr io.Writer) int {
 		"consecutive_failures": *failures, "consecutive_recoveries": *recoveries,
 	}
 	path := "/api/v1alpha/monitors"
-	resolvedKey, err := resolveMutationIdempotencyKey(*idempotencyKey, client.token, "monitor-create", http.MethodPost, path, body)
-	if err != nil {
-		fmt.Fprintf(stderr, "midnight monitor create: resolve idempotency key: %s\n", err)
-		return 64
-	}
-	var created cliMonitor
-	raw, err := client.doJSON(http.MethodPost, path, body, resolvedKey, &created)
-	if err != nil {
-		writeMutationFailure(stderr, "monitor create", err, resolvedKey)
-		return 1
+	created, raw, code := sendRepeatableMutation(client, repeatableMutation[cliMonitor]{
+		Command: "monitor create", ExplicitKey: *idempotencyKey, Operation: "monitor-create",
+		Method: http.MethodPost, Path: path, Body: body,
+		StillHolds: func(created cliMonitor) (bool, error) {
+			return client.listContainsID(path+"?project_id="+url.QueryEscape(*projectID), created.ID)
+		},
+	}, stderr)
+	if code != 0 {
+		return code
 	}
 	if code, done := renderCLIRawDocument(stdout, stderr, cfg.JSON, raw); done {
 		return code
@@ -584,7 +583,7 @@ func defineMonitorCreateFlags(fs *flag.FlagSet) monitorCreateFlags {
 		interval:       fs.Int("interval-seconds", 60, "evaluation interval (minimum 60)"),
 		failures:       fs.Int("consecutive-failures", 2, "breaches before firing"),
 		recoveries:     fs.Int("consecutive-recoveries", 2, "healthy evaluations before resolving"),
-		idempotencyKey: cliIdempotencyKeyFlag(fs, "stable retry key (derived from the exact create intent when omitted)"),
+		idempotencyKey: cliIdempotencyKeyFlag(fs, "stable retry key (a pending attempt is reused when omitted)"),
 	}
 }
 

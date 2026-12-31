@@ -45,7 +45,9 @@ Selector flags accept a slug or an id wherever the command resolves names
 (`midnight init`, `midnight link`, `midnight up`); elsewhere they take an id.
 
 `--idempotency-key` is the one spelling for a caller-supplied replay key on
-mutating commands. Some commands derive a key from the request when omitted.
+mutating commands. When omitted, most commands use a new key and reuse it only
+to retry a request whose outcome is unknown. Some derive the key from the
+request. See [Repeating a command](../../cmd/midnight/README.md#repeating-a-command).
 Changeset apply, apply-and-deploy, and discard require an explicit key.
 
 ## Reading the deploy state

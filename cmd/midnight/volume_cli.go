@@ -144,16 +144,18 @@ func runVolumeCreate(args []string, stdout, stderr io.Writer) int {
 		"size_bytes": *sizeBytes,
 	}
 	path := "/api/v1alpha/volumes"
-	resolvedKey, err := resolveMutationIdempotencyKey(*key, client.token, "volume-create", http.MethodPost, path, body)
-	if err != nil {
-		fmt.Fprintf(stderr, "midnight volume create: resolve idempotency key: %s\n", err)
-		return 64
-	}
-	var created cliVolume
-	raw, err := client.doJSON(http.MethodPost, path, body, resolvedKey, &created)
-	if err != nil {
-		writeMutationFailure(stderr, "volume create", err, resolvedKey)
-		return 1
+	created, raw, code := sendRepeatableMutation(client, repeatableMutation[cliVolume]{
+		Command: "volume create", ExplicitKey: *key, Operation: "volume-create",
+		Method: http.MethodPost, Path: path, Body: body,
+		StillHolds: func(created cliVolume) (bool, error) {
+			scope := url.Values{
+				"project_id": {*projectID}, "environment_id": {*environmentID}, "service_id": {*serviceID},
+			}
+			return client.listContainsID(path+"?"+scope.Encode(), created.ID)
+		},
+	}, stderr)
+	if code != 0 {
+		return code
 	}
 	if code, done := renderCLIRawDocument(stdout, stderr, cfg.JSON, raw); done {
 		return code
@@ -424,16 +426,15 @@ func runVolumePolicy(args []string, stdout, stderr io.Writer) int {
 		}
 		path := "/api/v1alpha/volumes/" + url.PathEscape(fs.Arg(0)) + "/backup-policies"
 		body := map[string]any{"schedule_kind": *schedule, "retention_days": *retention}
-		resolvedKey, err := resolveMutationIdempotencyKey(*key, client.token, "volume-policy-create", http.MethodPost, path, body)
-		if err != nil {
-			fmt.Fprintf(stderr, "midnight volume policy create: resolve idempotency key: %s\n", err)
-			return 64
-		}
-		var created cliVolumePolicy
-		raw, err := client.doJSON(http.MethodPost, path, body, resolvedKey, &created)
-		if err != nil {
-			writeMutationFailure(stderr, "volume policy create", err, resolvedKey)
-			return 1
+		created, raw, code := sendRepeatableMutation(client, repeatableMutation[cliVolumePolicy]{
+			Command: "volume policy create", ExplicitKey: *key, Operation: "volume-policy-create",
+			Method: http.MethodPost, Path: path, Body: body,
+			StillHolds: func(created cliVolumePolicy) (bool, error) {
+				return client.listContainsID(path, created.ID)
+			},
+		}, stderr)
+		if code != 0 {
+			return code
 		}
 		if code, done := renderCLIRawDocument(stdout, stderr, cfg.JSON, raw); done {
 			return code
@@ -526,7 +527,7 @@ func defineVolumeCreateFlags(fs *flag.FlagSet) volumeCreateFlags {
 		name:          fs.String("name", "", "volume name"),
 		mountPath:     fs.String("mount-path", "", "absolute container mount path"),
 		sizeBytes:     fs.Int64("size-bytes", 0, "requested capacity in bytes"),
-		key:           cliIdempotencyKeyFlag(fs, "stable retry key (derived from the exact create intent when omitted)"),
+		key:           cliIdempotencyKeyFlag(fs, "stable retry key (a pending attempt is reused when omitted)"),
 	}
 }
 
@@ -572,7 +573,7 @@ func defineVolumePolicyCreateFlags(fs *flag.FlagSet) volumePolicyCreateFlags {
 	return volumePolicyCreateFlags{
 		schedule:  fs.String("schedule", "daily", "daily|weekly|monthly"),
 		retention: fs.Int("retention-days", 30, "retention in days"),
-		key:       cliIdempotencyKeyFlag(fs, "stable retry key (derived from the exact create intent when omitted)"),
+		key:       cliIdempotencyKeyFlag(fs, "stable retry key (a pending attempt is reused when omitted)"),
 	}
 }
 

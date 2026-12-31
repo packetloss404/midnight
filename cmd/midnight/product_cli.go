@@ -925,16 +925,15 @@ func runServiceCreate(args []string, stdout, stderr io.Writer) int {
 		return 64
 	}
 	body := map[string]string{"project_id": *f.projectID, "slug": fs.Arg(0), "display_name": *f.name}
-	resolvedKey, err := resolveMutationIdempotencyKey(*f.key, client.token, "service-create", http.MethodPost, "/api/v1alpha/services", body)
-	if err != nil {
-		fmt.Fprintf(stderr, "midnight service create: prepare retry-safe request: %s\n", err)
-		return 64
-	}
-	var service cliService
-	raw, err := client.doJSON(http.MethodPost, "/api/v1alpha/services", body, resolvedKey, &service)
-	if err != nil {
-		writeMutationFailure(stderr, "service create", err, resolvedKey)
-		return 1
+	service, raw, code := sendRepeatableMutation(client, repeatableMutation[cliService]{
+		Command: "service create", ExplicitKey: *f.key, Operation: "service-create",
+		Method: http.MethodPost, Path: "/api/v1alpha/services", Body: body,
+		StillHolds: func(created cliService) (bool, error) {
+			return client.listContainsID("/api/v1alpha/services?project_id="+url.QueryEscape(*f.projectID), created.ID)
+		},
+	}, stderr)
+	if code != 0 {
+		return code
 	}
 	return renderCLISingle(stdout, stderr, cfg.JSON, raw, service,
 		func(value cliService) string { return value.ID },
@@ -954,7 +953,7 @@ func defineServiceCreateFlags(fs *flag.FlagSet) serviceCreateFlags {
 	return serviceCreateFlags{
 		projectID: cliProjectIDFlag(fs, "parent project id"),
 		name:      fs.String("name", "", "service display name"),
-		key:       fs.String("idempotency-key", "", "idempotency key for the create request"),
+		key:       cliIdempotencyKeyFlag(fs, "stable retry key (a pending attempt is reused when omitted)"),
 	}
 }
 

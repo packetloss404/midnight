@@ -835,18 +835,15 @@ func runCustomDomain(args []string, stdout, stderr io.Writer) int {
 			return 64
 		}
 		request := map[string]any{"hostname": fs.Arg(0), "tls": *tls}
-		key, err := resolveMutationIdempotencyKey(
-			*explicitKey, client.token, "custom-domain-add", http.MethodPost, collection, request,
-		)
-		if err != nil {
-			fmt.Fprintf(stderr, "midnight domain custom add: invalid idempotency key: %s\n", err)
-			return 64
-		}
-		var value cliCustomDomain
-		raw, err := client.doJSON(http.MethodPost, collection, request, key, &value)
-		if err != nil {
-			writeMutationFailure(stderr, "domain custom add", err, key)
-			return 1
+		value, raw, code := sendRepeatableMutation(client, repeatableMutation[cliCustomDomain]{
+			Command: "domain custom add", ExplicitKey: *explicitKey, Operation: "custom-domain-add",
+			Method: http.MethodPost, Path: collection, Body: request,
+			StillHolds: func(created cliCustomDomain) (bool, error) {
+				return client.listContainsID(collection, created.ID)
+			},
+		}, stderr)
+		if code != 0 {
+			return code
 		}
 		if err := validateCLIResponseStrict(raw, &value); err != nil {
 			fmt.Fprintf(stderr, "midnight domain custom add: invalid response: %s\n", err)
@@ -886,19 +883,15 @@ func runCustomDomainVerifyDelete(args []string, verify bool, collection string, 
 		path += "/verify"
 	}
 	request := map[string]int64{"expected_version": *version}
-	key, keyErr := resolveMutationIdempotencyKey(
-		*explicitKey, client.token, "custom-domain-"+action, method, path, request,
-	)
-	if keyErr != nil {
-		fmt.Fprintf(stderr, "midnight domain custom %s: invalid idempotency key: %s\n", action, keyErr)
-		return 64
-	}
-	var value cliCustomDomain
 	if verify {
-		raw, requestErr := client.doJSON(http.MethodPost, path, request, key, &value)
-		if requestErr != nil {
-			writeMutationFailure(stderr, "domain custom "+action, requestErr, key)
-			return 1
+		// A check that finds no matching DNS record succeeds without changing
+		// the version, so the same request must be able to check again.
+		value, raw, code := sendRepeatableMutation(client, repeatableMutation[cliCustomDomain]{
+			Command: "domain custom verify", ExplicitKey: *explicitKey, Operation: "custom-domain-verify",
+			Method: method, Path: path, Body: request,
+		}, stderr)
+		if code != 0 {
+			return code
 		}
 		if err := validateCLIResponseStrict(raw, &value); err != nil {
 			fmt.Fprintf(stderr, "midnight domain custom verify: invalid response: %s\n", err)
@@ -908,6 +901,13 @@ func runCustomDomainVerifyDelete(args []string, verify bool, collection string, 
 			func(value cliCustomDomain) string { return value.ID },
 			writeCustomDomain,
 		)
+	}
+	key, keyErr := resolveMutationIdempotencyKey(
+		*explicitKey, client.token, "custom-domain-"+action, method, path, request,
+	)
+	if keyErr != nil {
+		fmt.Fprintf(stderr, "midnight domain custom %s: invalid idempotency key: %s\n", action, keyErr)
+		return 64
 	}
 	if _, requestErr := client.doJSON(http.MethodDelete, path, request, key, nil); requestErr != nil {
 		writeMutationFailure(stderr, "domain custom "+action, requestErr, key)
@@ -970,9 +970,7 @@ func runDomainList(args []string, stdout, stderr io.Writer) int {
 			writeGeneratedDomainTable,
 		)
 	}
-	path := "/api/v1alpha/domains?project_id=" + url.QueryEscape(link.ProjectID) +
-		"&environment_id=" + url.QueryEscape(link.EnvironmentID) +
-		"&service_id=" + url.QueryEscape(link.ServiceID)
+	path := recoveryDomainCollectionPath(link)
 	var domains []map[string]any
 	raw, err := client.doJSON(http.MethodGet, path, nil, "", &domains)
 	if err != nil {
@@ -1070,19 +1068,15 @@ func runDomainAdd(args []string, stdout, stderr io.Writer) int {
 		"path_prefix": *pathPrefix, "target_port": *targetPort,
 		"public": !*private, "tls": *tlsDesired,
 	}
-	var created map[string]any
-	path := "/api/v1alpha/domains"
-	resolvedKey, err := resolveMutationIdempotencyKey(
-		*key, client.token, "domain-recovery-add", http.MethodPost, path, request,
-	)
-	if err != nil {
-		fmt.Fprintf(stderr, "midnight domain add: invalid idempotency key: %s\n", err)
-		return 64
-	}
-	raw, err := client.doJSON(http.MethodPost, path, request, resolvedKey, &created)
-	if err != nil {
-		writeMutationFailure(stderr, "domain add", err, resolvedKey)
-		return 1
+	created, raw, code := sendRepeatableMutation(client, repeatableMutation[map[string]any]{
+		Command: "domain add", ExplicitKey: *key, Operation: "domain-recovery-add",
+		Method: http.MethodPost, Path: "/api/v1alpha/domains", Body: request,
+		StillHolds: func(created map[string]any) (bool, error) {
+			return client.listContainsID(recoveryDomainCollectionPath(link), recoveryDomainField(created, "id"))
+		},
+	}, stderr)
+	if code != 0 {
+		return code
 	}
 	fmt.Fprintln(stderr, "midnight domain add: operator recovery mutation (not the tenant product API)")
 	return renderCLISingle(stdout, stderr, false, raw, created,
@@ -1204,16 +1198,17 @@ func runDomainDelete(args []string, stdout, stderr io.Writer) int {
 		return 64
 	}
 	path := "/api/v1alpha/domains/" + url.PathEscape(domainID)
-	resolvedKey, err := resolveMutationIdempotencyKey(
-		*key, client.token, "domain-recovery-delete", http.MethodDelete, path, nil,
-	)
-	if err != nil {
-		fmt.Fprintf(stderr, "midnight domain delete: invalid idempotency key: %s\n", err)
-		return 64
-	}
-	if _, err := client.doJSON(http.MethodDelete, path, nil, resolvedKey, nil); err != nil {
-		writeMutationFailure(stderr, "domain delete", err, resolvedKey)
-		return 1
+	// The id is derived from the hostname, so it returns when the domain is
+	// added again.
+	if _, _, code := sendRepeatableMutation(client, repeatableMutation[struct{}]{
+		Command: "domain delete", ExplicitKey: *key, Operation: "domain-recovery-delete",
+		Method: http.MethodDelete, Path: path,
+		StillHolds: func(struct{}) (bool, error) {
+			present, err := client.listContainsID(recoveryDomainCollectionPath(link), domainID)
+			return !present, err
+		},
+	}, stderr); code != 0 {
+		return code
 	}
 	fmt.Fprintln(stderr, "midnight domain delete: operator recovery mutation (not the tenant product API)")
 	fmt.Fprintf(stdout, "Deleted recovery domain %s\n", domainID)
@@ -1236,7 +1231,7 @@ func defineDomainAddFlags(fs *flag.FlagSet) domainAddFlags {
 		tls:       fs.Bool("tls", false, "request HTTPS (remains unavailable until DNS ownership and certificate issuance complete)"),
 		port:      fs.Int("port", 8080, "service container port"),
 		path:      fs.String("path", "/", "public route path prefix"),
-		key:       cliIdempotencyKeyFlag(fs, "stable retry key (derived from the exact domain intent when omitted)"),
+		key:       cliIdempotencyKeyFlag(fs, "stable retry key (a pending attempt is reused when omitted)"),
 	}
 }
 
@@ -1248,7 +1243,7 @@ type domainCustomAddFlags struct {
 func defineDomainCustomAddFlags(fs *flag.FlagSet) domainCustomAddFlags {
 	return domainCustomAddFlags{
 		tls: fs.Bool("tls", false, "request HTTPS certificate lifecycle"),
-		key: cliIdempotencyKeyFlag(fs, "stable retry key (derived from the exact domain intent when omitted)"),
+		key: cliIdempotencyKeyFlag(fs, "stable retry key (a pending attempt is reused when omitted)"),
 	}
 }
 
@@ -1262,7 +1257,7 @@ type domainVersionedFlags struct {
 func defineDomainVersionedFlags(fs *flag.FlagSet) domainVersionedFlags {
 	return domainVersionedFlags{
 		expectedVersion: fs.Int64("expected-version", 0, "positive domain version shown by list/get"),
-		key:             cliIdempotencyKeyFlag(fs, "stable retry key (derived from the exact domain intent when omitted)"),
+		key:             cliIdempotencyKeyFlag(fs, "stable retry key (reused by a retry after a lost response when omitted)"),
 	}
 }
 
@@ -1318,6 +1313,12 @@ func writeCustomDomain(w io.Writer, domain cliCustomDomain) {
 		fmt.Fprintf(w, "routing    : %s %s -> %s (%s)\n",
 			domain.RoutingDNS.RecordType, domain.RoutingDNS.RecordName, domain.RoutingDNS.RecordValue, domain.RoutingDNS.State)
 	}
+}
+
+func recoveryDomainCollectionPath(link cliconfig.ProjectLink) string {
+	return "/api/v1alpha/domains?project_id=" + url.QueryEscape(link.ProjectID) +
+		"&environment_id=" + url.QueryEscape(link.EnvironmentID) +
+		"&service_id=" + url.QueryEscape(link.ServiceID)
 }
 
 // recoveryDomainField reads one string field from the untyped operator

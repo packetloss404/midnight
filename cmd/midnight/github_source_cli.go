@@ -116,7 +116,7 @@ func defineServiceGitHubLinkFlags(fs *flag.FlagSet) serviceGitHubLinkFlags {
 		installationID: fs.Int64("installation-id", 0, "numeric GitHub App installation ID"),
 		repositoryID:   defineGitHubRepositoryIDFlag(fs),
 		branch:         fs.String("branch", "", "GitHub branch name, for example main"),
-		key:            cliIdempotencyKeyFlag(fs, "stable key to reuse when retrying the same link request"),
+		key:            cliIdempotencyKeyFlag(fs, "stable retry key (a pending attempt is reused when omitted)"),
 	}
 }
 
@@ -126,7 +126,7 @@ type serviceGitHubUnlinkFlags struct {
 
 func defineServiceGitHubUnlinkFlags(fs *flag.FlagSet) serviceGitHubUnlinkFlags {
 	return serviceGitHubUnlinkFlags{
-		key: cliIdempotencyKeyFlag(fs, "stable key to reuse when retrying the same unlink request"),
+		key: cliIdempotencyKeyFlag(fs, "stable retry key (a pending attempt is reused when omitted)"),
 	}
 }
 
@@ -274,16 +274,17 @@ func runServiceGitHubLink(args []string, stdout, stderr io.Writer) int {
 		Branch:         canonicalBranch,
 	}
 	path := serviceGitHubAPIPath(serviceID)
-	resolvedKey, err := resolveMutationIdempotencyKey(*key, client.token, "service-github-link", http.MethodPut, path, request)
-	if err != nil {
-		fmt.Fprintf(stderr, "midnight service github link: resolve idempotency key: %s\n", err)
-		return 64
-	}
-	var link cliGitHubServiceLink
-	raw, err := client.doJSON(http.MethodPut, path, request, resolvedKey, &link)
-	if err != nil {
-		writeMutationFailure(stderr, "service github link", err, resolvedKey)
-		return 1
+	link, raw, code := sendRepeatableMutation(client, repeatableMutation[cliGitHubServiceLink]{
+		Command: "service github link", ExplicitKey: *key, Operation: "service-github-link",
+		Method: http.MethodPut, Path: path, Body: request,
+		StillHolds: func(cliGitHubServiceLink) (bool, error) {
+			current, linked, err := client.currentGitHubServiceLink(path)
+			return linked && current.InstallationID == request.InstallationID &&
+				current.RepositoryID == request.RepositoryID && current.Branch == request.Branch, err
+		},
+	}, stderr)
+	if code != 0 {
+		return code
 	}
 	if code, done := renderCLIRawDocument(stdout, stderr, cfg.JSON, raw); done {
 		return code
@@ -313,20 +314,32 @@ func runServiceGitHubUnlink(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	path := serviceGitHubAPIPath(serviceID)
-	resolvedKey, err := resolveMutationIdempotencyKey(*key, client.token, "service-github-unlink", http.MethodDelete, path, nil)
-	if err != nil {
-		fmt.Fprintf(stderr, "midnight service github unlink: resolve idempotency key: %s\n", err)
-		return 64
-	}
-	if _, err := client.doJSON(http.MethodDelete, path, nil, resolvedKey, nil); err != nil {
-		writeMutationFailure(stderr, "service github unlink", err, resolvedKey)
-		return 1
+	if _, _, code := sendRepeatableMutation(client, repeatableMutation[struct{}]{
+		Command: "service github unlink", ExplicitKey: *key, Operation: "service-github-unlink",
+		Method: http.MethodDelete, Path: path,
+		StillHolds: func(struct{}) (bool, error) {
+			_, linked, err := client.currentGitHubServiceLink(path)
+			return !linked, err
+		},
+	}, stderr); code != 0 {
+		return code
 	}
 	if code, done := renderCLIRawDocument(stdout, stderr, cfg.JSON, cliDeletedDocument("service_id", serviceID)); done {
 		return code
 	}
 	fmt.Fprintf(stdout, "GitHub source unlinked: %s\n", terminalSafeText(serviceID))
 	return 0
+}
+
+// currentGitHubServiceLink reads the source link at path and reports whether
+// the service has one.
+func (c *cliAPIClient) currentGitHubServiceLink(path string) (cliGitHubServiceLink, bool, error) {
+	var link cliGitHubServiceLink
+	_, err := c.doJSON(http.MethodGet, path, nil, "", &link)
+	if cliNotFound(err) {
+		return link, false, nil
+	}
+	return link, err == nil, err
 }
 
 func resolveGitHubServiceID(args []string) (string, error) {

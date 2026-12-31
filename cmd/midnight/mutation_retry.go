@@ -36,6 +36,7 @@ type mutationIntentEnvelope struct {
 type mutationAttempt struct {
 	Key        string
 	recordPath string
+	resumed    bool // the key comes from an earlier, unconfirmed invocation
 }
 
 // resolveMutationIdempotencyKey derives an opaque, exact-intent key for
@@ -109,7 +110,7 @@ func beginPendingMutationAttempt(
 		return mutationAttempt{}, fmt.Errorf("create mutation journal: %w", err)
 	}
 	if key, err := readPendingMutationKey(recordPath); err == nil {
-		return mutationAttempt{Key: key, recordPath: recordPath}, nil
+		return mutationAttempt{Key: key, recordPath: recordPath, resumed: true}, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return mutationAttempt{}, err
 	}
@@ -128,7 +129,7 @@ func beginPendingMutationAttempt(
 			return mutationAttempt{}, err
 		}
 	}
-	return mutationAttempt{Key: key, recordPath: recordPath}, nil
+	return mutationAttempt{Key: key, recordPath: recordPath, resumed: !created}, nil
 }
 
 // discardPendingMutationAttempt forgets an unconfirmed attempt that a later
@@ -181,6 +182,11 @@ func mutationOutcomeUncertain(err error) bool {
 	}
 	var statusFailure *cliAPIStatusFailure
 	if !errors.As(err, &statusFailure) {
+		return true
+	}
+	// Midnight's own errors carry a code. A bare 5xx comes from a proxy in
+	// front of it, which cannot tell whether the request was carried out.
+	if statusFailure.Code == "" && strings.HasPrefix(statusFailure.Status, "5") {
 		return true
 	}
 	// The server has acknowledged the key but has not reached a terminal
