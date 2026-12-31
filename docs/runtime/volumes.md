@@ -59,3 +59,19 @@ deployment.
 `RESOURCE_VALIDATION_FAILED` when one is deleted. The check runs first, so a
 refused restart leaves the containers as they were. Deploy the service again to
 start it with its current volumes.
+
+The check runs a second time right before the containers start. Restarts and
+deploys of the same service also take turns, so neither starts a container
+while the other is replacing one.
+
+### After a reboot
+
+Docker applies restart policies itself when the host starts, before the worker
+runs. A container that the worker stopped therefore gets a policy that keeps it
+stopped, whatever the service is configured with. Otherwise the container of a
+replaced deployment would come back and write to a volume that the new one
+holds. `restart` gives the container its configured policy again. The label
+[`midnight.restart_policy`](labels.md) records it.
+
+Containers that an earlier release stopped get such a policy when the worker
+starts, so start the new worker once before you reboot the host.

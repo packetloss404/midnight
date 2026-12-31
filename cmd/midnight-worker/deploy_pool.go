@@ -147,10 +147,14 @@ func (t *keyTicket) abandon() {
 func (p *deployJobPool) wait() { p.wg.Wait() }
 
 // deployJobSerializationKey derives the per-service ordering key for a leased
-// deploy job. Deploy payloads carry the service id; runtime-control action
-// payloads and unknown schemas fall back to the queue partition key.
+// deploy job. A deploy and a stop, restart or remove of the same service share
+// it, because both start and stop that service's containers. Actions queued by
+// older versions and unknown schemas fall back to the queue partition key.
 func deployJobSerializationKey(job queue.Job) string {
 	if payload, _, err := deploy.DecodeDeployJobPayload(job.Payload); err == nil && payload.ServiceID != "" {
+		return "service:" + payload.ServiceID
+	}
+	if payload, err := deploy.DecodeDeploymentActionJob(job.Payload); err == nil && payload.ServiceID != "" {
 		return "service:" + payload.ServiceID
 	}
 	if key := strings.TrimSpace(job.PartitionKey); key != "" {

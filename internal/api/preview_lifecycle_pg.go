@@ -718,99 +718,158 @@ func (c *PostgresGitHubPreviewLifecycle) Reconcile(ctx context.Context, limit in
 		ON CONFLICT (dedupe_key) DO NOTHING`, now, limit); err != nil {
 		return 0, fmt.Errorf("expire previews: %w", err)
 	}
-	type cleanupCandidate struct {
-		previewID, serviceID, environmentID, deploymentID string
-		active                                            bool
-		desired                                           string
-		pending                                           bool
+	if err := c.reopenLeakedCleanups(ctx, now, limit); err != nil {
+		return 0, err
 	}
-	rows, err := c.Pool.Query(ctx, `
-		SELECT p.id,p.service_id,p.environment_id,COALESCE(p.deployment_id,''),
-		       COALESCE(d.active,FALSE),COALESCE(d.runtime_desired_state,'removed'),
-		       EXISTS (SELECT 1 FROM deployment_runtime_actions a
-		                WHERE a.deployment_id=p.deployment_id AND a.state IN ('queued','running'))
-		  FROM github_pull_request_previews p
-		  LEFT JOIN deployments d ON d.id=p.deployment_id
-		 WHERE p.state='deleting' ORDER BY p.updated_at,p.id LIMIT $1`, limit)
+	steps, err := c.nextCleanupSteps(ctx, now, limit)
 	if err != nil {
-		return 0, fmt.Errorf("list preview cleanup: %w", err)
+		return 0, err
 	}
-	var candidates []cleanupCandidate
-	for rows.Next() {
-		var candidate cleanupCandidate
-		if err := rows.Scan(&candidate.previewID, &candidate.serviceID, &candidate.environmentID,
-			&candidate.deploymentID, &candidate.active, &candidate.desired, &candidate.pending); err != nil {
-			rows.Close()
-			return 0, fmt.Errorf("scan preview cleanup: %w", err)
-		}
-		candidates = append(candidates, candidate)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return 0, fmt.Errorf("iterate preview cleanup: %w", err)
-	}
-	rows.Close()
 	processed := 0
-	for _, candidate := range candidates {
-		if candidate.pending {
-			continue
-		}
-		if candidate.deploymentID != "" && candidate.active && candidate.desired == "running" {
-			if c.Actions == nil {
-				continue
-			}
-			_, err := c.Actions.CommitRuntimeAction(ctx, RuntimeActionRequest{
-				ServiceID: candidate.serviceID, TargetID: candidate.deploymentID,
-				Action:     deploy.RuntimeActionStop,
-				TriggerKey: "preview-cleanup:stop:" + candidate.previewID + ":" + candidate.deploymentID,
-				Now:        now,
-			})
-			if err != nil && !errors.Is(err, ErrDeploymentActionConflict) {
-				return processed, fmt.Errorf("queue preview stop: %w", err)
-			}
+	var failures []error
+	for _, step := range steps {
+		// One preview that cannot be cleaned up must not hold up the others.
+		done, err := c.applyCleanupStep(ctx, step, now)
+		if err != nil {
+			failures = append(failures, err)
+		} else if done {
 			processed++
-			continue
 		}
-		if candidate.deploymentID != "" && candidate.desired != "removed" {
-			if c.Actions == nil {
-				continue
-			}
-			_, err := c.Actions.CommitRuntimeAction(ctx, RuntimeActionRequest{
-				ServiceID: candidate.serviceID, TargetID: candidate.deploymentID,
-				Action:     deploy.RuntimeActionRemove,
-				TriggerKey: "preview-cleanup:remove:" + candidate.previewID + ":" + candidate.deploymentID,
-				Now:        now,
-			})
-			if err != nil && !errors.Is(err, ErrDeploymentActionConflict) {
-				return processed, fmt.Errorf("queue preview remove: %w", err)
-			}
-			processed++
-			continue
-		}
-		if err := c.finalizePreviewCleanup(ctx, candidate.previewID, candidate.environmentID, now); err != nil {
-			return processed, err
-		}
-		processed++
 	}
-	return processed, nil
+	return processed, errors.Join(failures...)
 }
 
-func (c *PostgresGitHubPreviewLifecycle) finalizePreviewCleanup(ctx context.Context, previewID, environmentID string, now time.Time) error {
-	return c.Pool.WithTx(ctx, func(tx *pg.Tx) error {
-		if _, err := tx.Exec(ctx, `UPDATE environments SET deleted_at=$1,updated_at=$1,
-			resource_version=resource_version+1 WHERE id=$2 AND deleted_at IS NULL`, now, environmentID); err != nil {
-			return fmt.Errorf("delete preview environment: %w", err)
+// previewUnfinishedDeployment matches a deployment d that can still become the
+// active one, whatever its runtime state says.
+const previewUnfinishedDeployment = `d.state IN ('queued','building','deploying')`
+
+// reopenLeakedCleanups takes up the cleanup of deleted previews again whose
+// service still has an active deployment. Earlier releases looked only at the
+// newest deployment, and somebody can deploy to the environment just before it
+// is deleted.
+func (c *PostgresGitHubPreviewLifecycle) reopenLeakedCleanups(ctx context.Context, now time.Time, limit int) error {
+	_, err := c.Pool.Exec(ctx, `
+		WITH leaked AS (
+			SELECT p.id FROM github_pull_request_previews p
+			 WHERE p.state='deleted' AND EXISTS (
+			       SELECT 1 FROM deployments d
+			        WHERE d.service_id=p.service_id AND d.environment_id=p.environment_id AND d.active)
+			 ORDER BY p.updated_at,p.id LIMIT $2 FOR UPDATE OF p SKIP LOCKED
+		)
+		UPDATE github_pull_request_previews p SET state='deleting',delete_after=NULL,
+		       updated_at=$1,resource_version=resource_version+1
+		  FROM leaked WHERE p.id=leaked.id`, now, limit)
+	if err != nil {
+		return fmt.Errorf("reopen preview cleanup: %w", err)
+	}
+	return nil
+}
+
+// previewCleanupStep is what a closed preview needs next: an action on one of
+// its deployments, or the end of the cleanup if there is no deployment left.
+type previewCleanupStep struct {
+	previewID, serviceID, environmentID, deploymentID string
+	action                                            deploy.RuntimeAction
+	attempt                                           int
+}
+
+// nextCleanupSteps lists the closed previews that something can be done for. A
+// preview is left out while an action or a deployment is in progress, and for
+// one more minute after each failed action.
+//
+// The active deployment comes first, because it may not be the one that the
+// preview points to: a newer one can have failed or still be building. An
+// unfinished deployment is waited for, because removing it now would not keep
+// it from becoming active.
+func (c *PostgresGitHubPreviewLifecycle) nextCleanupSteps(ctx context.Context, now time.Time, limit int) ([]previewCleanupStep, error) {
+	rows, err := c.Pool.Query(ctx, `
+		SELECT p.id,p.service_id,p.environment_id,COALESCE(next.id,''),COALESCE(next.action,''),
+		       COALESCE(tried.attempts,0)
+		  FROM github_pull_request_previews p
+		  LEFT JOIN LATERAL (
+		       SELECT d.id,NOT d.active AND `+previewUnfinishedDeployment+` AS unfinished,
+		              CASE WHEN d.active AND (d.runtime_desired_state,d.runtime_observed_state)<>('stopped','stopped')
+		                   THEN 'stop' ELSE 'remove' END AS action
+		         FROM deployments d
+		        WHERE d.service_id=p.service_id AND d.environment_id=p.environment_id
+		          AND (d.active OR `+previewUnfinishedDeployment+`
+		               OR (d.id=p.deployment_id AND d.runtime_desired_state<>'removed'))
+		        ORDER BY d.active DESC,unfinished DESC,d.id LIMIT 1
+		       ) next ON TRUE
+		  LEFT JOIN LATERAL (
+		       SELECT count(*) AS attempts,max(a.completed_at) AS last_completed_at
+		         FROM deployment_runtime_actions a
+		        WHERE a.deployment_id=next.id AND a.action=next.action
+		          AND starts_with(a.trigger_key,'preview-cleanup:')
+		       ) tried ON TRUE
+		 WHERE p.state='deleting' AND next.unfinished IS NOT TRUE
+		   AND NOT EXISTS (SELECT 1 FROM deployment_runtime_actions a
+		                    WHERE a.deployment_id=next.id AND a.state IN ('queued','running'))
+		   AND (tried.last_completed_at IS NULL
+		        OR tried.last_completed_at + LEAST(tried.attempts,60) * INTERVAL '1 minute' <= $1)
+		 ORDER BY p.updated_at,p.id LIMIT $2`, now, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list preview cleanup: %w", err)
+	}
+	defer rows.Close()
+	var steps []previewCleanupStep
+	for rows.Next() {
+		var step previewCleanupStep
+		var action string
+		if err := rows.Scan(&step.previewID, &step.serviceID, &step.environmentID,
+			&step.deploymentID, &action, &step.attempt); err != nil {
+			return nil, fmt.Errorf("scan preview cleanup: %w", err)
 		}
-		tag, err := tx.Exec(ctx, `UPDATE github_pull_request_previews SET state='deleted',
+		step.action = deploy.RuntimeAction(action)
+		steps = append(steps, step)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate preview cleanup: %w", err)
+	}
+	return steps, nil
+}
+
+func (c *PostgresGitHubPreviewLifecycle) applyCleanupStep(ctx context.Context, step previewCleanupStep, now time.Time) (bool, error) {
+	if step.deploymentID == "" {
+		return true, c.finalizePreviewCleanup(ctx, step, now)
+	}
+	if c.Actions == nil {
+		return false, nil
+	}
+	// A repeated key returns the earlier action, so every attempt has its own.
+	key := fmt.Sprintf("preview-cleanup:%s:%s:%s", step.action, step.previewID, step.deploymentID)
+	if step.attempt > 0 {
+		key += fmt.Sprintf(":%d", step.attempt)
+	}
+	_, err := c.Actions.CommitRuntimeAction(ctx, RuntimeActionRequest{
+		ServiceID: step.serviceID, TargetID: step.deploymentID, Action: step.action, TriggerKey: key, Now: now,
+	})
+	if err != nil && !errors.Is(err, ErrDeploymentActionConflict) {
+		return false, fmt.Errorf("queue preview %s: %w", step.action, err)
+	}
+	return true, nil
+}
+
+func (c *PostgresGitHubPreviewLifecycle) finalizePreviewCleanup(ctx context.Context, step previewCleanupStep, now time.Time) error {
+	return c.Pool.WithTx(ctx, func(tx *pg.Tx) error {
+		// A deployment can have appeared since the step was chosen.
+		tag, err := tx.Exec(ctx, `UPDATE github_pull_request_previews p SET state='deleted',
 			delete_after=$1,updated_at=$1,resource_version=resource_version+1
-			WHERE id=$2 AND state='deleting'`, now, previewID)
+			WHERE p.id=$2 AND p.state='deleting' AND NOT EXISTS (
+			      SELECT 1 FROM deployments d
+			       WHERE d.service_id=p.service_id AND d.environment_id=p.environment_id
+			         AND (d.active OR `+previewUnfinishedDeployment+`))`, now, step.previewID)
 		if err != nil {
 			return fmt.Errorf("finalize preview cleanup: %w", err)
 		}
 		if tag.RowsAffected() == 0 {
 			return nil
 		}
-		return enqueuePreviewCommentInTx(ctx, tx, previewID, "deleted", "", now)
+		if _, err := tx.Exec(ctx, `UPDATE environments SET deleted_at=$1,updated_at=$1,
+			resource_version=resource_version+1 WHERE id=$2 AND deleted_at IS NULL`, now, step.environmentID); err != nil {
+			return fmt.Errorf("delete preview environment: %w", err)
+		}
+		return enqueuePreviewCommentInTx(ctx, tx, step.previewID, "deleted", "", now)
 	})
 }
 

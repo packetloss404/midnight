@@ -35,6 +35,9 @@ type EngineClient interface {
 	ContainerCreateWithNetworking(ctx context.Context, name string, cfg *container.Config, hc *container.HostConfig, netCfg *network.NetworkingConfig) (string, error)
 	ContainerStart(ctx context.Context, id string) error
 	ContainerStop(ctx context.Context, id string, grace time.Duration) error
+	// ContainerSetRestartPolicy changes the restart policy of an existing
+	// container, running or not, and nothing else.
+	ContainerSetRestartPolicy(ctx context.Context, id string, policy container.RestartPolicy) error
 	ContainerRemove(ctx context.Context, id string, force bool) error
 	ContainerInspect(ctx context.Context, id string) (container.InspectResponse, error)
 	ContainerList(ctx context.Context, labelFilter map[string]string) ([]container.Summary, error)
@@ -141,6 +144,11 @@ func (c *realEngineClient) ContainerStop(ctx context.Context, id string, grace t
 	}
 	opts := dockerclient.ContainerStopOptions{Timeout: &timeoutSeconds}
 	_, err := c.cli.ContainerStop(ctx, id, opts)
+	return err
+}
+
+func (c *realEngineClient) ContainerSetRestartPolicy(ctx context.Context, id string, policy container.RestartPolicy) error {
+	_, err := c.cli.ContainerUpdate(ctx, id, dockerclient.ContainerUpdateOptions{RestartPolicy: &policy})
 	return err
 }
 

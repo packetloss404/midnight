@@ -5,7 +5,8 @@ Status: implemented in the worker, Docker runtime only (2026-12-29)
 A cron service has no application container. Its active deployment has a
 schedule, and every run gets a container of its own. The `stop`, `restart` and
 `remove` deployment actions therefore act on the schedule and on the run that
-is open at that moment. A service has at most one open run.
+is open at that moment. A service has at most one open run. Runs of different
+services do not wait for each other.
 
 | Action | Schedule | Run in progress | Run waiting for a retry |
 | --- | --- | --- | --- |
@@ -19,6 +20,9 @@ A new deployment of the service also starts its schedule again.
 
 Times that pass while the service is stopped are not made up for. After a
 restart, the next run starts at the next time in the schedule.
+
+Times that pass while the previous run of the same service is still open are
+skipped too.
 
 ## Failed runs
 

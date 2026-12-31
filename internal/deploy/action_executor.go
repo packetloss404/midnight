@@ -36,11 +36,14 @@ func ValidRuntimeAction(action RuntimeAction) bool {
 }
 
 type DeploymentActionJobPayload struct {
-	SchemaVersion string        `json:"schema_version"`
-	ActionID      string        `json:"action_id"`
-	OperationID   string        `json:"operation_id"`
-	DeploymentID  string        `json:"deployment_id"`
-	Action        RuntimeAction `json:"action"`
+	SchemaVersion string `json:"schema_version"`
+	ActionID      string `json:"action_id"`
+	OperationID   string `json:"operation_id"`
+	DeploymentID  string `json:"deployment_id"`
+	// ServiceID keeps the action from running next to a deploy of the same
+	// service. Jobs queued by older versions leave it empty.
+	ServiceID string        `json:"service_id,omitempty"`
+	Action    RuntimeAction `json:"action"`
 }
 
 type RuntimeActionRecord struct {
@@ -274,6 +277,12 @@ func (e ActionExecutor) Execute(ctx context.Context, job queue.Job) (ExecutionOu
 				return e.fail(ctx, out, record.ID, failurecodes.InternalError, err)
 			}
 		} else {
+			if e.Volumes != nil {
+				// Stopping can take long enough for another writer to appear.
+				if err := e.Volumes.HoldForRestart(ctx, record.DeploymentID); err != nil {
+					return e.fail(ctx, out, record.ID, failureCodeFromError(err, failurecodes.InternalError), err)
+				}
+			}
 			if err := e.forEachInstance(ctx, record, func(id string) error { return e.Runtime.Start(ctx, record.DeploymentID, id) }); err != nil {
 				// A failed start can leave a container running, so nothing may
 				// keep trusting that these are stopped.

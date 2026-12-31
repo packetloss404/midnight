@@ -31,6 +31,7 @@ type fakeEngine struct {
 	failStop       error
 	ignoreStop     bool // the stop call succeeds and the container keeps running
 	failRemove     error
+	failPolicy     error
 	failInspect    error
 	failList       error
 	failNetCreate  error
@@ -148,6 +149,7 @@ func (f *fakeEngine) ContainerStart(ctx context.Context, id string) error {
 		return fmt.Errorf("no such container: %s", id)
 	}
 	c.state = "running"
+	c.stopped = false
 	return nil
 }
 
@@ -162,13 +164,27 @@ func (f *fakeEngine) ContainerStop(ctx context.Context, id string, grace time.Du
 	if !ok {
 		return fmt.Errorf("no such container: %s", id)
 	}
-	if f.ignoreStop {
-		return nil
+	if f.ignoreStop || c.state == "exited" {
+		return nil // Docker does not remember a stop of an exited container
 	}
 	c.state = "exited"
 	c.exitCode = 137
 	c.finishedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	c.stopped = true
+	return nil
+}
+
+func (f *fakeEngine) ContainerSetRestartPolicy(_ context.Context, id string, policy container.RestartPolicy) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failPolicy != nil {
+		return f.failPolicy
+	}
+	c, ok := f.containersByID[id]
+	if !ok {
+		return fmt.Errorf("no such container: %s", id)
+	}
+	c.hc.RestartPolicy = policy
 	return nil
 }
 
@@ -214,7 +230,8 @@ func (f *fakeEngine) ContainerInspect(ctx context.Context, ref string) (containe
 			ExitCode: c.exitCode, FinishedAt: c.finishedAt,
 			Restarting: c.restarting, OOMKilled: c.oomKilled, Error: c.stateError,
 		},
-		Config: c.cfg,
+		Config:     c.cfg,
+		HostConfig: c.hc,
 		NetworkSettings: &container.NetworkSettings{
 			Networks: map[string]*network.EndpointSettings{
 				"bridge": {IPAddress: netip.MustParseAddr("10.0.0.1")},

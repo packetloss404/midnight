@@ -24,6 +24,7 @@ shadow a required key.
 | `midnight.host_id` | optional | The host row id from the `hosts` table. |
 | `midnight.image_digest` | optional | The verified image digest after Lane 4 cosign verification lands. |
 | `midnight.idempotency_key` | optional | Carries the schedule idempotency key so retries do not duplicate. |
+| `midnight.restart_policy` | optional | The restart policy the container was created with, such as `on-failure:3`. A stop changes the container's own policy so that Docker does not start it again after a reboot; the next start restores this one. |
 
 ## Container name format
 

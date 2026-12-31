@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strings"
 
 	"github.com/midnight/midnight/internal/volume"
@@ -241,13 +242,16 @@ func (e VolumeJobExecutor) executeRestore(ctx context.Context, id string) error 
 	return err
 }
 
+// restoredSuffix is what earlier restores added to a volume's name.
+var restoredSuffix = regexp.MustCompile(`( restored( [0-9]+)?)+$`)
+
 func ReplacementForRestore(source volume.Volume, restoreID string) ReplacementVolume {
 	sourceName := volume.DockerVolumeName(source.ID)
 	id := dockerRestoreVolumeID(sourceName, strings.TrimSpace(restoreID))
 	return ReplacementVolume{
 		ID:            id,
 		RuntimeName:   volume.DockerVolumeName(id),
-		DisplayName:   source.Name + " restored",
+		DisplayName:   restoredSuffix.ReplaceAllString(source.Name, "") + " restored",
 		ProjectID:     source.ProjectID,
 		EnvironmentID: source.EnvironmentID,
 		ServiceID:     source.ServiceID,

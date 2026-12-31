@@ -136,6 +136,27 @@ package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
   or stopped, including the cron service itself.
 - Cron runs wait for the configured retry delay. A failed run used to be tried
   again at once, so all its attempts could be used up within seconds.
+- A restart no longer overlaps a deploy of the same service. Together they could
+  leave two containers writing to one volume.
+- Replaced and stopped containers stay stopped when the host reboots. Docker
+  used to start them again for services with the restart policy `always`, and
+  sometimes `on-failure`. With a volume, two containers then wrote to it and the
+  worker refused to start. Start the new worker once before you reboot the host,
+  so that it corrects the containers stopped by earlier versions. See
+  [volumes](docs/runtime/volumes.md#after-a-reboot).
+- A log line longer than 64 KiB is stored up to that length. It used to end log
+  collection for that container without an error, so everything after it was
+  lost once the container was removed.
+- Another backup of a volume can be restored after a restore. The backups used
+  to disappear from the service's volume, and restoring one was refused. The
+  lists of backups and restores now include those of the volumes that a restore
+  replaced.
+- A long cron run no longer makes other cron services miss their times. The
+  worker used to wait for each run before it looked at the next service.
+- Closing a pull request stops the preview that is running, even if a newer
+  deployment failed or is still in progress. The earlier deployment used to keep
+  running while the preview was reported as deleted. A failed cleanup is tried
+  again. Previews left running by earlier versions are removed after the upgrade.
 - Changing an ordinary or background service to cron stops its old containers.
   They used to keep running next to the schedule and kept their volume reserved.
 - A stop that failed because the container could not be stopped can be requested

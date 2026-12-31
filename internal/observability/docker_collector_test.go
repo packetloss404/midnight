@@ -8,6 +8,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -126,6 +128,43 @@ func TestCollectOnceSkipsContainersOfDeletedServices(t *testing.T) {
 	}
 	if collector.LogsReadSince("gone", now.Add(-time.Hour)) {
 		t.Fatal("skipped logs were recorded as read")
+	}
+}
+
+// The container cleanup deletes a container once its logs were read, so a line
+// must not end the reading of all lines behind it.
+func TestCollectOnceStoresLongLinesAndWhatFollows(t *testing.T) {
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	timestamp := now.Add(-time.Minute).Format(time.RFC3339Nano)
+	// Docker splits a line into chunks of 16 KiB and repeats the timestamp in
+	// front of each.
+	long := strings.Repeat("x", 16<<10-10) + " chunk@boundary.example " + strings.Repeat("y", 3*MaxMessageBytes)
+	var chunked strings.Builder
+	for rest := long; rest != ""; {
+		size := min(len(rest), 16<<10)
+		chunked.WriteString(timestamp + " " + rest[:size])
+		rest = rest[size:]
+	}
+	client := &fakeTelemetryClient{
+		items: []container.Summary{managedSummary("app", "dep-live")},
+		logs: map[string]string{"app": timestamp + " before\r\n" + chunked.String() + "\n" +
+			timestamp + " \n" + timestamp + " after\n" + timestamp + " unfinished"},
+	}
+	store := &fakeCollectorStore{}
+	collector := &DockerCollector{Client: client, Store: store, Now: func() time.Time { return now }}
+	if err := collector.CollectOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, record := range store.logs {
+		got = append(got, record.Message)
+	}
+	if want := []string{"before", long, "", "after", "unfinished"}; !slices.Equal(got, want) {
+		t.Fatalf("stored %d lines, want %d: the long line, or those behind it, are missing or changed", len(got), len(want))
+	}
+	stored := NewPostgresStore(nil).sanitizeLog(store.logs[1])
+	if len(stored.Message) > MaxMessageBytes || strings.Contains(stored.Message, "chunk@") {
+		t.Fatalf("the long line is stored with %d bytes, address visible: %t", len(stored.Message), strings.Contains(stored.Message, "chunk@"))
 	}
 }
 

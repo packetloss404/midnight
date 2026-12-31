@@ -363,9 +363,7 @@ func TestDeploymentStoreCronActivationIsAtomicAndRetrySafe(t *testing.T) {
 		Store: cronStore, Runner: cronRunnerUnexpected{}, Variables: cronVariablesNoop{},
 		Now: func() time.Time { return recoveryNow },
 	}
-	if err := cronExecutor.RunDue(ctx); err != nil {
-		t.Fatalf("RunDue after expired outage window: %v", err)
-	}
+	cronExecutor.RunDue(ctx, func(err error) { t.Errorf("RunDue after expired outage window: %v", err) })()
 	var recoveredCursor time.Time
 	if err := pool.QueryRow(ctx, `
 		SELECT last_evaluated_at
@@ -391,9 +389,7 @@ func TestDeploymentStoreCronActivationIsAtomicAndRetrySafe(t *testing.T) {
 		Store: cronStore, Runner: runner, Variables: cronVersionedVariablesNoop{},
 		Now: func() time.Time { return recoveryNow.Add(6 * time.Minute) },
 	}
-	if err := dueExecutor.RunDue(ctx); err != nil {
-		t.Fatalf("RunDue for a due window: %v", err)
-	}
+	dueExecutor.RunDue(ctx, func(err error) { t.Errorf("RunDue for a due window: %v", err) })()
 	if len(runner.requests) != 1 {
 		t.Fatalf("cron runs = %d, want 1", len(runner.requests))
 	}

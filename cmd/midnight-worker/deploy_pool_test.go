@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"testing"
 	"time"
@@ -214,8 +215,19 @@ func TestDeployJobSerializationKey(t *testing.T) {
 		t.Fatalf("empty job key = %q, want empty", got)
 	}
 	payload := []byte(`{"schema_version":"midnight.dev/deploy-job/v1alpha1","operation_id":"op_1","service_id":"svc_9","project_id":"prj_1","request":{"deployment_id":"dep_1","service_id":"svc_9","project_id":"prj_1","environment_id":"env_1","image":"redis:7.2.5@sha256:3aaec283e6e593bde528077d60280ac1589887067a39273348860837c9346d7e","idempotency_key":"op_1"}}`)
-	got := deployJobSerializationKey(queue.Job{Payload: payload, PartitionKey: "prj_1"})
-	if got != "service:svc_9" && got != "partition:prj_1" {
-		t.Fatalf("key = %q, want service or partition key", got)
+	if got := deployJobSerializationKey(queue.Job{Payload: payload, PartitionKey: "prj_1"}); got != "service:svc_9" {
+		t.Fatalf("deploy key = %q, want the service", got)
+	}
+	// A restart next to a deploy of the same service would start the container
+	// that the deploy has just stopped.
+	payload, err := json.Marshal(deploy.DeploymentActionJobPayload{
+		SchemaVersion: deploy.DeploymentActionJobPayloadSchema, ActionID: "act_1", OperationID: "op_2",
+		DeploymentID: "dep_1", ServiceID: "svc_9", Action: deploy.RuntimeActionRestart,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := deployJobSerializationKey(queue.Job{Payload: payload, PartitionKey: "prj_1"}); got != "service:svc_9" {
+		t.Fatalf("restart key = %q, want the key of the service's deploys", got)
 	}
 }

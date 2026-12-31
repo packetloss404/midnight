@@ -22,7 +22,7 @@ container when all of these are true:
 - It stopped at least 7 days ago. See [Retention](#retention).
 - The log collector has read its logs to the end since it stopped. This does
   not apply after a deletion, because logs of a deleted service are no longer
-  stored.
+  stored. A line longer than 64 KiB is stored up to that length.
 - No stop, restart or remove action is queued or running for the deployment.
 - For a pre-deploy command, the result is recorded. For a cron run, the run is
   recorded as succeeded or failed. While a retry is still to come, the

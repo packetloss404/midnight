@@ -305,6 +305,7 @@ func (a *Adapter) Schedule(ctx context.Context, req runtime.ScheduleRequest) (ru
 	applyRoutingPortHint(cfg, req)
 	hc := HardenedHostConfig()
 	applyRestartPolicy(hc, req)
+	cfg.Labels[LabelRestartPolicy] = restartPolicyLabel(hc.RestartPolicy)
 	applyResourceLimits(hc, req)
 	applyScheduleMounts(hc, req)
 	netCfg, err := a.buildNetworkingConfig(ctx, req)
@@ -405,6 +406,9 @@ func (a *Adapter) Start(ctx context.Context, deploymentID, instanceID string) er
 	if !ok {
 		return fmt.Errorf("docker adapter: unknown instance %s/%s", deploymentID, instanceID)
 	}
+	if err := a.restoreRestartPolicy(ctx, rec.containerID); err != nil {
+		return err
+	}
 	if err := a.client.ContainerStart(ctx, rec.containerID); err != nil {
 		// Idempotent: starting an already-running container is not an
 		// error we want to surface to the reconciler.
@@ -419,7 +423,8 @@ func (a *Adapter) Start(ctx context.Context, deploymentID, instanceID string) er
 	return nil
 }
 
-// Stop initiates SIGTERM-then-SIGKILL drain on the container.
+// Stop initiates SIGTERM-then-SIGKILL drain on the container and keeps it
+// stopped, also after a restart of Docker.
 func (a *Adapter) Stop(ctx context.Context, deploymentID, instanceID string, grace time.Duration) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -434,6 +439,9 @@ func (a *Adapter) Stop(ctx context.Context, deploymentID, instanceID string, gra
 		// Stop is idempotent on missing instances — this is the post-Remove
 		// reconcile shape.
 		return nil
+	}
+	if err := a.parkRestartPolicy(ctx, rec.containerID); err != nil {
+		return err
 	}
 	if err := a.client.ContainerStop(ctx, rec.containerID, grace); err != nil {
 		return fmt.Errorf("container stop: %w", err)
@@ -561,6 +569,7 @@ func (a *Adapter) Reconcile(ctx context.Context) error {
 		}
 		observedByKey[key] = c
 	}
+	a.parkOldContainers(ctx, observedByKey)
 
 	a.mu.Lock()
 	defer a.mu.Unlock()

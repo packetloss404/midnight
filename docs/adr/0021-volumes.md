@@ -74,7 +74,9 @@ For self-host single-host Midnight (Phase 1 alpha):
    Since migration 0074 the name of a deleted volume can be used again. The
    Docker volume is named after the volume ID, so the new volume starts empty.
    A `restore_retained` volume is not deleted and keeps its name. It is the only
-   copy of the data from before the restore.
+   copy of the data from before the restore. Its backups can still be restored:
+   the new restore then replaces the volume in use at the same service and mount
+   path. Restored volumes are named `data restored`, `data restored 2` and so on.
 
 9. **Size enforcement is advisory**: the default Docker `local` driver
    does NOT enforce a per-volume size limit. Midnight records the

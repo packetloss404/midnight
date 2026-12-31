@@ -1955,7 +1955,7 @@ type ClientInterface interface {
 
 	// ApplyVolumeRestoreWithBody Atomically apply a staged replacement volume and queue its redeploy.
 	//
-	// In one Postgres transaction, marks the source volume retained, makes the verified replacement the ready attachment intent, clones the active deployment's immutable image/config snapshot, and commits a durable redeploy outbox row. A crash exposes both decisions or neither. Runtime cutover completes asynchronously through the returned operation.
+	// In one Postgres transaction, marks the volume in use retained, makes the verified replacement the ready attachment intent, clones the active deployment's immutable image/config snapshot, and commits a durable redeploy outbox row. A crash exposes both decisions or neither. Runtime cutover completes asynchronously through the returned operation. The volume in use is the source of the backup or, after an earlier restore, the volume that replaced it.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -1964,7 +1964,7 @@ type ClientInterface interface {
 
 	// ApplyVolumeRestore Atomically apply a staged replacement volume and queue its redeploy.
 	//
-	// In one Postgres transaction, marks the source volume retained, makes the verified replacement the ready attachment intent, clones the active deployment's immutable image/config snapshot, and commits a durable redeploy outbox row. A crash exposes both decisions or neither. Runtime cutover completes asynchronously through the returned operation.
+	// In one Postgres transaction, marks the volume in use retained, makes the verified replacement the ready attachment intent, clones the active deployment's immutable image/config snapshot, and commits a durable redeploy outbox row. A crash exposes both decisions or neither. Runtime cutover completes asynchronously through the returned operation. The volume in use is the source of the backup or, after an earlier restore, the volume that replaced it.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2056,7 +2056,7 @@ type ClientInterface interface {
 
 	// ListVolumeBackups List durable backup runs for a volume.
 	//
-	// Returns persisted execution state and checksum evidence; never archive keys or destination credentials.
+	// Returns persisted execution state and checksum evidence; never archive keys or destination credentials. For a volume that replaced others through a restore, the list includes the backups of those volumes.
 	//
 	// Corresponds with GET /volumes/{id}/backups (the `ListVolumeBackups` operationId).
 	ListVolumeBackups(ctx context.Context, id PathID, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -2081,7 +2081,7 @@ type ClientInterface interface {
 
 	// ListVolumeRestores List durable restore runs for a source volume.
 	//
-	// Returns staged, applied, and failed restore evidence after client or server restarts.
+	// Returns staged, applied, and failed restore evidence after client or server restarts. For a volume that replaced others through a restore, the list includes the restores of those volumes.
 	//
 	// Corresponds with GET /volumes/{id}/restores (the `ListVolumeRestores` operationId).
 	ListVolumeRestores(ctx context.Context, id PathID, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -6482,7 +6482,7 @@ func (c *Client) GetVolumeRestore(ctx context.Context, id PathID, reqEditors ...
 
 // ApplyVolumeRestoreWithBody Atomically apply a staged replacement volume and queue its redeploy.
 //
-// In one Postgres transaction, marks the source volume retained, makes the verified replacement the ready attachment intent, clones the active deployment's immutable image/config snapshot, and commits a durable redeploy outbox row. A crash exposes both decisions or neither. Runtime cutover completes asynchronously through the returned operation.
+// In one Postgres transaction, marks the volume in use retained, makes the verified replacement the ready attachment intent, clones the active deployment's immutable image/config snapshot, and commits a durable redeploy outbox row. A crash exposes both decisions or neither. Runtime cutover completes asynchronously through the returned operation. The volume in use is the source of the backup or, after an earlier restore, the volume that replaced it.
 //
 // Takes any type of body and a specified content type.
 //
@@ -6501,7 +6501,7 @@ func (c *Client) ApplyVolumeRestoreWithBody(ctx context.Context, id PathID, para
 
 // ApplyVolumeRestore Atomically apply a staged replacement volume and queue its redeploy.
 //
-// In one Postgres transaction, marks the source volume retained, makes the verified replacement the ready attachment intent, clones the active deployment's immutable image/config snapshot, and commits a durable redeploy outbox row. A crash exposes both decisions or neither. Runtime cutover completes asynchronously through the returned operation.
+// In one Postgres transaction, marks the volume in use retained, makes the verified replacement the ready attachment intent, clones the active deployment's immutable image/config snapshot, and commits a durable redeploy outbox row. A crash exposes both decisions or neither. Runtime cutover completes asynchronously through the returned operation. The volume in use is the source of the backup or, after an earlier restore, the volume that replaced it.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -6713,7 +6713,7 @@ func (c *Client) DeleteVolumeBackupPolicy(ctx context.Context, id PathID, policy
 
 // ListVolumeBackups List durable backup runs for a volume.
 //
-// Returns persisted execution state and checksum evidence; never archive keys or destination credentials.
+// Returns persisted execution state and checksum evidence; never archive keys or destination credentials. For a volume that replaced others through a restore, the list includes the backups of those volumes.
 //
 // Corresponds with GET /volumes/{id}/backups (the `ListVolumeBackups` operationId).
 func (c *Client) ListVolumeBackups(ctx context.Context, id PathID, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -6768,7 +6768,7 @@ func (c *Client) CreateVolumeBackup(ctx context.Context, id PathID, params *Crea
 
 // ListVolumeRestores List durable restore runs for a source volume.
 //
-// Returns staged, applied, and failed restore evidence after client or server restarts.
+// Returns staged, applied, and failed restore evidence after client or server restarts. For a volume that replaced others through a restore, the list includes the restores of those volumes.
 //
 // Corresponds with GET /volumes/{id}/restores (the `ListVolumeRestores` operationId).
 func (c *Client) ListVolumeRestores(ctx context.Context, id PathID, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -19610,7 +19610,7 @@ type ClientWithResponsesInterface interface {
 
 	// ApplyVolumeRestoreWithBodyWithResponse Atomically apply a staged replacement volume and queue its redeploy.
 	//
-	// In one Postgres transaction, marks the source volume retained, makes the verified replacement the ready attachment intent, clones the active deployment's immutable image/config snapshot, and commits a durable redeploy outbox row. A crash exposes both decisions or neither. Runtime cutover completes asynchronously through the returned operation.
+	// In one Postgres transaction, marks the volume in use retained, makes the verified replacement the ready attachment intent, clones the active deployment's immutable image/config snapshot, and commits a durable redeploy outbox row. A crash exposes both decisions or neither. Runtime cutover completes asynchronously through the returned operation. The volume in use is the source of the backup or, after an earlier restore, the volume that replaced it.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -19619,7 +19619,7 @@ type ClientWithResponsesInterface interface {
 
 	// ApplyVolumeRestoreWithResponse Atomically apply a staged replacement volume and queue its redeploy.
 	//
-	// In one Postgres transaction, marks the source volume retained, makes the verified replacement the ready attachment intent, clones the active deployment's immutable image/config snapshot, and commits a durable redeploy outbox row. A crash exposes both decisions or neither. Runtime cutover completes asynchronously through the returned operation.
+	// In one Postgres transaction, marks the volume in use retained, makes the verified replacement the ready attachment intent, clones the active deployment's immutable image/config snapshot, and commits a durable redeploy outbox row. A crash exposes both decisions or neither. Runtime cutover completes asynchronously through the returned operation. The volume in use is the source of the backup or, after an earlier restore, the volume that replaced it.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -19721,7 +19721,7 @@ type ClientWithResponsesInterface interface {
 
 	// ListVolumeBackupsWithResponse List durable backup runs for a volume.
 	//
-	// Returns persisted execution state and checksum evidence; never archive keys or destination credentials.
+	// Returns persisted execution state and checksum evidence; never archive keys or destination credentials. For a volume that replaced others through a restore, the list includes the backups of those volumes.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -19748,7 +19748,7 @@ type ClientWithResponsesInterface interface {
 
 	// ListVolumeRestoresWithResponse List durable restore runs for a source volume.
 	//
-	// Returns staged, applied, and failed restore evidence after client or server restarts.
+	// Returns staged, applied, and failed restore evidence after client or server restarts. For a volume that replaced others through a restore, the list includes the restores of those volumes.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -37999,7 +37999,7 @@ func (c *ClientWithResponses) GetVolumeRestoreWithResponse(ctx context.Context, 
 
 // ApplyVolumeRestoreWithBodyWithResponse Atomically apply a staged replacement volume and queue its redeploy.
 //
-// In one Postgres transaction, marks the source volume retained, makes the verified replacement the ready attachment intent, clones the active deployment's immutable image/config snapshot, and commits a durable redeploy outbox row. A crash exposes both decisions or neither. Runtime cutover completes asynchronously through the returned operation.
+// In one Postgres transaction, marks the volume in use retained, makes the verified replacement the ready attachment intent, clones the active deployment's immutable image/config snapshot, and commits a durable redeploy outbox row. A crash exposes both decisions or neither. Runtime cutover completes asynchronously through the returned operation. The volume in use is the source of the backup or, after an earlier restore, the volume that replaced it.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -38014,7 +38014,7 @@ func (c *ClientWithResponses) ApplyVolumeRestoreWithBodyWithResponse(ctx context
 
 // ApplyVolumeRestoreWithResponse Atomically apply a staged replacement volume and queue its redeploy.
 //
-// In one Postgres transaction, marks the source volume retained, makes the verified replacement the ready attachment intent, clones the active deployment's immutable image/config snapshot, and commits a durable redeploy outbox row. A crash exposes both decisions or neither. Runtime cutover completes asynchronously through the returned operation.
+// In one Postgres transaction, marks the volume in use retained, makes the verified replacement the ready attachment intent, clones the active deployment's immutable image/config snapshot, and commits a durable redeploy outbox row. A crash exposes both decisions or neither. Runtime cutover completes asynchronously through the returned operation. The volume in use is the source of the backup or, after an earlier restore, the volume that replaced it.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -38188,7 +38188,7 @@ func (c *ClientWithResponses) DeleteVolumeBackupPolicyWithResponse(ctx context.C
 
 // ListVolumeBackupsWithResponse List durable backup runs for a volume.
 //
-// Returns persisted execution state and checksum evidence; never archive keys or destination credentials.
+// Returns persisted execution state and checksum evidence; never archive keys or destination credentials. For a volume that replaced others through a restore, the list includes the backups of those volumes.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -38233,7 +38233,7 @@ func (c *ClientWithResponses) CreateVolumeBackupWithResponse(ctx context.Context
 
 // ListVolumeRestoresWithResponse List durable restore runs for a source volume.
 //
-// Returns staged, applied, and failed restore evidence after client or server restarts.
+// Returns staged, applied, and failed restore evidence after client or server restarts. For a volume that replaced others through a restore, the list includes the restores of those volumes.
 //
 // Returns a wrapper object for the known response body format(s).
 //

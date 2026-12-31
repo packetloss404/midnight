@@ -25,6 +25,9 @@ const (
 	LabelImageDigest = "midnight.image_digest"
 	LabelHostID      = "midnight.host_id"
 	LabelIdempotency = "midnight.idempotency_key"
+	// LabelRestartPolicy keeps the policy a container was created with, because
+	// stopping the container changes the policy itself.
+	LabelRestartPolicy = "midnight.restart_policy"
 	// LabelWorkloadKind separates long-running services from terminal
 	// one-off resources so adapter boot reconciliation never mistakes a
 	// retained predeploy container for the application instance.

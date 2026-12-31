@@ -518,7 +518,7 @@ func (s *PostgresDeploymentActionStore) commitRuntimeActionPreparedTx(
 	payload, err := json.Marshal(deploy.DeploymentActionJobPayload{
 		SchemaVersion: deploy.DeploymentActionJobPayloadSchema,
 		ActionID:      actionID, OperationID: string(operationID),
-		DeploymentID: target.ID, Action: request.Action,
+		DeploymentID: target.ID, ServiceID: target.ServiceID, Action: request.Action,
 	})
 	if err != nil {
 		return err

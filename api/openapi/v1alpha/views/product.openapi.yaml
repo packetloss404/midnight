@@ -3639,7 +3639,9 @@ paths:
     get:
       summary: List durable backup runs for a volume.
       tags: ["Product", "VolumeBackups"]
-      description: Returns persisted execution state and checksum evidence; never archive keys or destination credentials.
+      description: >
+        Returns persisted execution state and checksum evidence; never archive keys or destination credentials. For a volume that replaced others through a restore, the list includes the backups of those volumes.
+
       operationId: listVolumeBackups
       parameters:
         - $ref: '#/components/parameters/PathID'
@@ -3793,7 +3795,9 @@ paths:
     get:
       summary: List durable restore runs for a source volume.
       tags: ["Product", "VolumeRestores"]
-      description: Returns staged, applied, and failed restore evidence after client or server restarts.
+      description: >
+        Returns staged, applied, and failed restore evidence after client or server restarts. For a volume that replaced others through a restore, the list includes the restores of those volumes.
+
       operationId: listVolumeRestores
       parameters:
         - $ref: '#/components/parameters/PathID'
@@ -3967,7 +3971,7 @@ paths:
       summary: Atomically apply a staged replacement volume and queue its redeploy.
       tags: ["Product", "Volumes"]
       description: >
-        In one Postgres transaction, marks the source volume retained, makes the verified replacement the ready attachment intent, clones the active deployment's immutable image/config snapshot, and commits a durable redeploy outbox row. A crash exposes both decisions or neither. Runtime cutover completes asynchronously through the returned operation.
+        In one Postgres transaction, marks the volume in use retained, makes the verified replacement the ready attachment intent, clones the active deployment's immutable image/config snapshot, and commits a durable redeploy outbox row. A crash exposes both decisions or neither. Runtime cutover completes asynchronously through the returned operation. The volume in use is the source of the backup or, after an earlier restore, the volume that replaced it.
 
       operationId: applyVolumeRestore
       parameters:

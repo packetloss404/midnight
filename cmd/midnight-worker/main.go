@@ -535,17 +535,14 @@ func normalizeWorkerConfig(cfg *workerConfig) {
 }
 
 // startCronSchedule evaluates the cron schedules now and at every interval, in
-// the background. A pass takes as long as the run it observes and fails when a
-// run cannot be observed. Neither may hold up or end the worker start, because
-// stopping the service of that run takes a running worker.
-func startCronSchedule(ctx context.Context, interval time.Duration, runDue func(context.Context) error, report func(error)) {
+// the background. A pass must not hold up the worker start, because stopping a
+// cron service takes a running worker.
+func startCronSchedule(ctx context.Context, interval time.Duration, runDue func(context.Context)) {
 	go func() {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
-			if err := runDue(ctx); err != nil && ctx.Err() == nil {
-				report(err)
-			}
+			runDue(ctx)
 			select {
 			case <-ctx.Done():
 				return
@@ -676,8 +673,10 @@ func serveWorker(ctx context.Context, cfg workerConfig) error {
 		// Cron execution is intentionally independent of the deploy queue:
 		// cursor/occurrence rows are the durable work source after activation.
 		// A restart simply observes any retained deterministic one-off.
-		startCronSchedule(ctx, time.Minute, cronExecutor.RunDue, func(err error) {
-			fmt.Fprintf(os.Stderr, "cron execution failed: %v\n", err)
+		startCronSchedule(ctx, time.Minute, func(ctx context.Context) {
+			cronExecutor.RunDue(ctx, func(err error) {
+				fmt.Fprintf(os.Stderr, "cron execution failed: %v\n", err)
+			})
 		})
 	} else if cfg.RuntimeBackend == "docker" {
 		return errors.New("Docker runtime does not implement crash-safe predeploy execution")

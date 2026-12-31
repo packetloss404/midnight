@@ -14,7 +14,8 @@ service-link, and commit authority into the durable webhook target.
   seven-day idle expiry.
 - `closed` starts convergent cleanup. Midnight withdraws routes, stops the
   active deployment, removes its runtime, and then soft-deletes the managed
-  environment.
+  environment. The active deployment can be an earlier one, if the newest failed
+  or is still in progress. A deployment in progress is removed once it finishes.
 - The server reconciler applies the same cleanup after the idle TTL expires.
 
 Only ordinary services get previews. A service that is a cron job or a
@@ -31,6 +32,12 @@ service already has a preview, from before it changed kind or from an earlier
 release, the next `opened`, `reopened`, or `synchronize` event removes that
 preview the same way a closed pull request does. Until then it keeps running,
 unless the pull request closes or the idle TTL expires first.
+
+A preview counts as deleted only when none of its deployments runs or can still
+start. If a stop or remove fails, for example because the Docker host does not
+respond, the reconciler requests it again after one minute, then after two, and
+so on up to an hour. Previews that an earlier release reported as deleted while
+a deployment kept running are cleaned up after the upgrade.
 
 Retries are idempotent at the retained delivery target, preview mapping,
 deployment trigger, runtime action, status, and comment boundaries. A server

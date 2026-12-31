@@ -306,6 +306,9 @@ func (f *schedulerFakeEngine) ContainerStart(ctx context.Context, id string) err
 func (f *schedulerFakeEngine) ContainerStop(ctx context.Context, id string, grace time.Duration) error {
 	return nil
 }
+func (f *schedulerFakeEngine) ContainerSetRestartPolicy(context.Context, string, container.RestartPolicy) error {
+	return nil
+}
 func (f *schedulerFakeEngine) ContainerRemove(ctx context.Context, id string, force bool) error {
 	return nil
 }

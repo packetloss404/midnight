@@ -367,6 +367,8 @@ func (s *PostgresVolumeRunStore) GetBackup(ctx context.Context, id string) (Volu
 	return normalizeBackupRun(out), nil
 }
 
+// ListBackups returns backup runs, newest first. The runs of a volume in use
+// include those of the volumes it replaced through a restore.
 func (s *PostgresVolumeRunStore) ListBackups(ctx context.Context, projectID, environmentID, serviceID, volumeID string) ([]VolumeBackupRun, error) {
 	if err := s.ready(); err != nil {
 		return nil, err
@@ -374,12 +376,12 @@ func (s *PostgresVolumeRunStore) ListBackups(ctx context.Context, projectID, env
 	rows, err := s.Pool.Query(ctx, `
 		SELECT `+volumeBackupRunColumns+`
 		  FROM volume_backup_runs
-		 WHERE ($1='' OR project_id=$1)
-		   AND ($2='' OR environment_id=$2)
-		   AND ($3='' OR service_id=$3)
-		   AND ($4='' OR volume_id=$4)
+		 WHERE ($1='' OR volume_id IN (`+volumeAndReplacedOnes+`))
+		   AND ($2='' OR project_id=$2)
+		   AND ($3='' OR environment_id=$3)
+		   AND ($4='' OR service_id=$4)
 		 ORDER BY created_at DESC, id DESC`,
-		projectID, environmentID, serviceID, volumeID,
+		volumeID, projectID, environmentID, serviceID,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("list volume backup runs: %w", err)
@@ -492,6 +494,8 @@ func (s *PostgresVolumeRunStore) StartRestore(ctx context.Context, id string) (V
 
 // StageReplacement implements VolumeAttachmentStager. The store is scoped to
 // one running restore so a helper container cannot stage arbitrary volumes.
+// When the replacement's name is taken, for example by an earlier restore, the
+// volume gets a number behind it.
 func (s *PostgresVolumeRunStore) StageReplacement(ctx context.Context, restoreID, sourceVolumeName string, replacement ReplacementVolume) error {
 	if err := s.ready(); err != nil {
 		return err
@@ -500,17 +504,17 @@ func (s *PostgresVolumeRunStore) StageReplacement(ctx context.Context, restoreID
 		return err
 	}
 	return s.Pool.WithTx(ctx, func(tx *dbpg.Tx) error {
-		var sourceID, projectID, environmentID, serviceID, displayName, mountPath, status string
+		var sourceID, projectID, environmentID, serviceID, mountPath string
 		var sizeBytes int64
 		err := tx.QueryRow(ctx, `
 			SELECT r.source_volume_id, r.project_id, r.environment_id, r.service_id,
-			       v.name, v.mount_path, v.size_bytes, v.status
+			       v.mount_path, v.size_bytes
 			  FROM volume_restore_runs r
 			  JOIN volumes v ON v.id=r.source_volume_id
 			 WHERE r.id=$1 AND r.state='running'
 			 FOR UPDATE OF r, v`,
 			restoreID,
-		).Scan(&sourceID, &projectID, &environmentID, &serviceID, &displayName, &mountPath, &sizeBytes, &status)
+		).Scan(&sourceID, &projectID, &environmentID, &serviceID, &mountPath, &sizeBytes)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrVolumeRunConflict
 		}
@@ -526,8 +530,9 @@ func (s *PostgresVolumeRunStore) StageReplacement(ctx context.Context, restoreID
 			replacement.RuntimeName != volume.DockerVolumeName(replacement.ID) {
 			return fmt.Errorf("%w: replacement scope or source does not match restore", ErrVolumeRunInvalid)
 		}
-		if replacement.DisplayName == "" {
-			replacement.DisplayName = displayName + " restored"
+		name, err := freeVolumeNameTx(ctx, tx, serviceID, environmentID, replacement.DisplayName)
+		if err != nil {
+			return err
 		}
 		now := s.now()
 		if _, err := tx.Exec(ctx, `
@@ -536,7 +541,7 @@ func (s *PostgresVolumeRunStore) StageReplacement(ctx context.Context, restoreID
 				mount_path, status, created_at, updated_at
 			) VALUES ($1,$2,$3,$4,$5,$6,$7,'restore_staged',$8,$8)`,
 			replacement.ID, projectID, environmentID, serviceID,
-			replacement.DisplayName, sizeBytes, mountPath, now,
+			name, sizeBytes, mountPath, now,
 		); err != nil {
 			return fmt.Errorf("insert staged restore volume: %w", err)
 		}
@@ -555,6 +560,26 @@ func (s *PostgresVolumeRunStore) StageReplacement(ctx context.Context, restoreID
 		}
 		return nil
 	})
+}
+
+// freeVolumeNameTx returns name, or name with the lowest free number behind it.
+func freeVolumeNameTx(ctx context.Context, tx *dbpg.Tx, serviceID, environmentID, name string) (string, error) {
+	for candidate, number := name, 2; ; number++ {
+		var taken bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM volumes
+				 WHERE service_id=$1 AND environment_id=$2 AND name=$3
+				   AND status NOT IN ('soft_deleted','deleted'))`,
+			serviceID, environmentID, candidate,
+		).Scan(&taken); err != nil {
+			return "", fmt.Errorf("check restore volume name: %w", err)
+		}
+		if !taken {
+			return candidate, nil
+		}
+		candidate = fmt.Sprintf("%s %d", name, number)
+	}
 }
 
 func (s *PostgresVolumeRunStore) CompleteRestore(ctx context.Context, id string, evidence StreamRestoreResult) (VolumeRestoreRun, error) {
@@ -587,9 +612,12 @@ func (s *PostgresVolumeRunStore) CompleteRestore(ctx context.Context, id string,
 }
 
 // ApplyRestore atomically switches durable attachment intent to the verified
-// replacement, which also gets copies of the source's backup policies. The
-// source volume remains in restore_retained state and is not deleted; the
+// replacement, which also gets copies of the replaced volume's backup policies.
+// The replaced volume remains in restore_retained state and is not deleted; the
 // caller then triggers a normal redeploy to enact the change.
+//
+// The replaced volume is the source, or after an earlier restore the volume
+// that took the source's place.
 func (s *PostgresVolumeRunStore) ApplyRestore(ctx context.Context, id string) (VolumeRestoreRun, error) {
 	if err := s.ready(); err != nil {
 		return VolumeRestoreRun{}, err
@@ -625,18 +653,18 @@ func (s *PostgresVolumeRunStore) ApplyRestoreTx(ctx context.Context, tx *dbpg.Tx
 		return VolumeRestoreRun{}, ErrVolumeRunConflict
 	}
 	now := s.now()
-	sourceTag, err := tx.Exec(ctx, `
-		UPDATE volumes
-		   SET status='restore_retained', updated_at=$1,
-		       resource_version=resource_version+1
-		 WHERE id=$2 AND status IN ('ready','attached')`,
-		now, current.SourceVolumeID,
-	)
+	replacedID, err := replacedVolumeTx(ctx, tx, current.SourceVolumeID)
 	if err != nil {
 		return VolumeRestoreRun{}, err
 	}
-	if sourceTag.RowsAffected() != 1 {
-		return VolumeRestoreRun{}, ErrVolumeRunConflict
+	if _, err := tx.Exec(ctx, `
+		UPDATE volumes
+		   SET status='restore_retained', updated_at=$1,
+		       resource_version=resource_version+1
+		 WHERE id=$2 AND status<>'restore_retained'`,
+		now, replacedID,
+	); err != nil {
+		return VolumeRestoreRun{}, err
 	}
 	replacementTag, err := tx.Exec(ctx, `
 		UPDATE volumes
@@ -650,7 +678,7 @@ func (s *PostgresVolumeRunStore) ApplyRestoreTx(ctx context.Context, tx *dbpg.Tx
 	if replacementTag.RowsAffected() != 1 {
 		return VolumeRestoreRun{}, ErrVolumeRunConflict
 	}
-	if err := s.copyPoliciesTx(ctx, tx, current.SourceVolumeID, current.ReplacementVolumeID, now); err != nil {
+	if err := s.copyPoliciesTx(ctx, tx, replacedID, current.ReplacementVolumeID, now); err != nil {
 		return VolumeRestoreRun{}, fmt.Errorf("copy backup policies to restored volume: %w", err)
 	}
 	var out VolumeRestoreRun
@@ -665,6 +693,62 @@ func (s *PostgresVolumeRunStore) ApplyRestoreTx(ctx context.Context, tx *dbpg.Tx
 	}
 	return normalizeRestoreRun(out), nil
 }
+
+// replacedVolumeTx returns the volume whose place the restore of a backup of
+// sourceID takes. An earlier restore may have retired the source; then it is
+// the volume in use at the same path, or the source again when there is none.
+func replacedVolumeTx(ctx context.Context, tx *dbpg.Tx, sourceID string) (string, error) {
+	var serviceID, environmentID, mountPath, status string
+	err := tx.QueryRow(ctx, `
+		SELECT service_id, environment_id, mount_path, status
+		  FROM volumes WHERE id=$1 FOR UPDATE`, sourceID,
+	).Scan(&serviceID, &environmentID, &mountPath, &status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrVolumeRunConflict
+	}
+	if err != nil {
+		return "", err
+	}
+	switch volume.Status(status) {
+	case volume.StatusReady, volume.StatusAttached:
+		return sourceID, nil
+	case volume.StatusRestoreRetained:
+	default:
+		return "", fmt.Errorf("%w: the volume of the backup is %s", ErrVolumeRunConflict, status)
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT id FROM volumes
+		 WHERE service_id=$1 AND environment_id=$2 AND mount_path=$3
+		   AND status IN ('provisioning','ready','attached')
+		 ORDER BY id FOR UPDATE`,
+		serviceID, environmentID, mountPath)
+	if err != nil {
+		return "", err
+	}
+	inUse, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return "", err
+	}
+	switch len(inUse) {
+	case 0:
+		return sourceID, nil
+	case 1:
+		return inUse[0], nil
+	default:
+		return "", fmt.Errorf("%w: %d volumes are in use at %s", ErrVolumeRunConflict, len(inUse), mountPath)
+	}
+}
+
+// volumeAndReplacedOnes selects the volume $1 and, when it is in use, the
+// volumes that restores retired at its path. Their backups remain usable.
+const volumeAndReplacedOnes = `
+	SELECT $1::text
+	 UNION
+	SELECT old.id
+	  FROM volumes v
+	  JOIN volumes old ON old.service_id=v.service_id AND old.environment_id=v.environment_id
+	       AND old.mount_path=v.mount_path AND old.status='restore_retained'
+	 WHERE v.id=$1 AND v.status IN ('provisioning','ready','attached')`
 
 // GetRestoreTx reads a restore inside a caller-owned transaction. lock=true is
 // intended for coordinators that will make a state transition.
@@ -709,7 +793,8 @@ func (s *PostgresVolumeRunStore) GetRestore(ctx context.Context, id string) (Vol
 }
 
 // ListRestores returns durable restore history for one source volume, newest
-// first. It exposes staged/applied evidence after API or browser restarts.
+// first, and for a volume in use also that of the volumes it replaced. It
+// exposes staged/applied evidence after API or browser restarts.
 func (s *PostgresVolumeRunStore) ListRestores(ctx context.Context, volumeID string) ([]VolumeRestoreRun, error) {
 	if err := s.ready(); err != nil {
 		return nil, err
@@ -721,7 +806,7 @@ func (s *PostgresVolumeRunStore) ListRestores(ctx context.Context, volumeID stri
 	rows, err := s.Pool.Query(ctx, `
 		SELECT `+volumeRestoreRunColumns+`
 		  FROM volume_restore_runs
-		 WHERE source_volume_id=$1
+		 WHERE source_volume_id IN (`+volumeAndReplacedOnes+`)
 		 ORDER BY created_at DESC,id DESC`,
 		volumeID,
 	)

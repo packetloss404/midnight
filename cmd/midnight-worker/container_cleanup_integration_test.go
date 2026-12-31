@@ -217,9 +217,7 @@ func TestContainerCleanupLive(t *testing.T) {
 	}
 	runCron := func() {
 		t.Helper()
-		if err := cronExecutor.RunDue(ctx); err != nil {
-			t.Fatalf("run cron: %v", err)
-		}
+		cronExecutor.RunDue(ctx, func(err error) { t.Errorf("run cron: %v", err) })()
 	}
 	succeeding := activateCron("cronok", "echo cron ran")
 	retrying := activateCron("cronretry", "echo cron broke; exit 3")

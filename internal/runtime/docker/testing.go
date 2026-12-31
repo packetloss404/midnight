@@ -116,6 +116,19 @@ func (i *inMemEngine) ContainerStop(ctx context.Context, id string, grace time.D
 	return nil
 }
 
+func (i *inMemEngine) ContainerSetRestartPolicy(_ context.Context, id string, policy container.RestartPolicy) error {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	c, ok := i.containersByID[id]
+	if !ok {
+		return fmt.Errorf("no such container: %s", id)
+	}
+	if c.hc != nil {
+		c.hc.RestartPolicy = policy
+	}
+	return nil
+}
+
 func (i *inMemEngine) ContainerRemove(ctx context.Context, id string, force bool) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -139,10 +152,11 @@ func (i *inMemEngine) ContainerInspect(ctx context.Context, ref string) (contain
 		return container.InspectResponse{}, fmt.Errorf("no such container: %s", ref)
 	}
 	return container.InspectResponse{
-		ID:     c.id,
-		Name:   "/" + c.name,
-		State:  &container.State{Running: c.state == "running", Status: container.ContainerState(c.state)},
-		Config: c.cfg,
+		ID:         c.id,
+		Name:       "/" + c.name,
+		State:      &container.State{Running: c.state == "running", Status: container.ContainerState(c.state)},
+		Config:     c.cfg,
+		HostConfig: c.hc,
 		NetworkSettings: &container.NetworkSettings{
 			Networks: map[string]*network.EndpointSettings{
 				"bridge": {IPAddress: netip.MustParseAddr("10.0.0.1")},

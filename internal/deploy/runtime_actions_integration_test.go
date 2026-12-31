@@ -252,16 +252,18 @@ func (s *actionStack) run(deploymentID string, action deploy.RuntimeAction) erro
 	if err != nil {
 		s.t.Fatalf("request %s of %s: %v", action, deploymentID, err)
 	}
-	return s.apply(result, deploymentID, action)
+	return s.apply(result)
 }
 
-func (s *actionStack) apply(result api.DeploymentActionResult, deploymentID string, action deploy.RuntimeAction) error {
-	payload, err := json.Marshal(deploy.DeploymentActionJobPayload{
-		SchemaVersion: deploy.DeploymentActionJobPayloadSchema, ActionID: result.ActionID,
-		OperationID: string(result.Operation.ID), DeploymentID: deploymentID, Action: action,
-	})
+// apply executes the job that the request queued.
+func (s *actionStack) apply(result api.DeploymentActionResult) error {
+	payload := []byte(s.text(`SELECT payload::text FROM staged_work_outbox WHERE id=$1`, result.OutboxID))
+	job, err := deploy.DecodeDeploymentActionJob(payload)
 	if err != nil {
 		return err
+	}
+	if want := s.text(`SELECT service_id FROM deployments WHERE id=$1`, job.DeploymentID); job.ServiceID != want {
+		s.t.Fatalf("the queued %s names service %q, want %q", job.Action, job.ServiceID, want)
 	}
 	_, err = deploy.ActionExecutor{
 		Store: s.actions, Runtime: s.host, Instances: deploy.NewInstanceStore(s.pool),
@@ -278,9 +280,25 @@ func (s *actionStack) must(deploymentID string, action deploy.RuntimeAction) {
 	}
 }
 
+// startDue starts the due cron runs. The returned function waits for them and
+// returns what went wrong.
+func (s *actionStack) startDue(ctx context.Context) func() error {
+	var mu sync.Mutex
+	var errs []error
+	wait := s.cron.RunDue(ctx, func(err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		errs = append(errs, err)
+	})
+	return func() error {
+		wait()
+		return errors.Join(errs...)
+	}
+}
+
 func (s *actionStack) runDue() {
 	s.t.Helper()
-	if err := s.cron.RunDue(s.ctx); err != nil {
+	if err := s.startDue(s.ctx)(); err != nil {
 		s.t.Fatalf("run due cron occurrences: %v", err)
 	}
 }
@@ -344,6 +362,7 @@ type fakeActionHost struct {
 	stopErr   error
 	startErr  error
 	removeErr error
+	stopping  func() // called during a stop, before the container ends
 
 	attempts map[string]*fakeAttempt // spec digest
 	started  []string
@@ -392,6 +411,18 @@ func (h *fakeActionHost) attemptsRunning() int {
 	return count
 }
 
+// endAttempts lets the cron containers that still run end on their own.
+func (h *fakeActionHost) endAttempts() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, attempt := range h.attempts {
+		if attempt.running {
+			attempt.running = false
+			close(attempt.ended)
+		}
+	}
+}
+
 func (h *fakeActionHost) Start(_ context.Context, deploymentID, _ string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -412,6 +443,9 @@ func (h *fakeActionHost) ResolveRoutingTarget(_ context.Context, deploymentID, i
 }
 
 func (h *fakeActionHost) Stop(_ context.Context, deploymentID, _ string, _ time.Duration) error {
+	if h.stopping != nil {
+		h.stopping()
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.stopErr != nil {
@@ -602,6 +636,42 @@ func TestCronRetryWaitsForItsDelay(t *testing.T) {
 	}
 }
 
+func TestLongCronRunDoesNotHoldUpOtherServices(t *testing.T) {
+	t.Parallel()
+	s := newActionStack(t)
+	s.cronDeployment("backup", "backup")
+	s.host.hold = true
+	s.advance(cronPeriod)
+	// The worker makes one pass after another, so a pass must not wait.
+	backup := s.startDue(s.ctx)
+	<-s.host.entered
+	s.host.mu.Lock()
+	s.host.hold = false
+	s.host.mu.Unlock()
+
+	s.cronDeployment("mail", "mail")
+	for i := 0; i < 2; i++ {
+		s.advance(cronPeriod)
+		s.runDue()
+	}
+	s.expectRuns("while the backup runs", "mail", "succeeded", "succeeded")
+	s.expectRuns("while it runs itself", "backup", "running")
+
+	s.host.endAttempts()
+	if err := backup(); err != nil {
+		t.Fatal(err)
+	}
+	// Its own times that passed meanwhile are skipped, not made up for.
+	s.runDue()
+	s.expectRuns("after the backup", "backup", "succeeded")
+	s.advance(cronPeriod)
+	s.runDue()
+	s.expectRuns("at the next due time", "backup", "succeeded", "succeeded")
+	if got := s.host.attemptsStarted(); got != 5 {
+		t.Fatalf("started %d cron containers, want 5", got)
+	}
+}
+
 func TestStoppedCronDeploymentStartsNoRunUntilItIsRestarted(t *testing.T) {
 	t.Parallel()
 	s := newActionStack(t)
@@ -645,7 +715,7 @@ func TestStoppingCronDeploymentEndsItsRunFirst(t *testing.T) {
 	s.host.hold = true
 	s.advance(cronPeriod)
 	due := make(chan error, 1)
-	go func() { due <- s.cron.RunDue(s.ctx) }()
+	go func() { due <- s.startDue(s.ctx)() }()
 	<-s.host.entered
 	s.expectRuns("before the stop", "job", "running")
 
@@ -663,7 +733,7 @@ func TestStoppingCronDeploymentEndsItsRunFirst(t *testing.T) {
 	}
 
 	// The executor observes the same container again, not a second one.
-	go func() { due <- s.cron.RunDue(s.ctx) }()
+	go func() { due <- s.startDue(s.ctx)() }()
 	<-s.host.entered
 	s.host.fail(nil, nil, nil)
 	s.must(id, deploy.RuntimeActionStop)
@@ -711,16 +781,11 @@ func TestStoppingCronDeploymentKeepsAFinishedResult(t *testing.T) {
 	s.advance(cronPeriod)
 	ctx, loseWorker := context.WithCancel(s.ctx)
 	due := make(chan error, 1)
-	go func() { due <- s.cron.RunDue(ctx) }()
+	go func() { due <- s.startDue(ctx)() }()
 	<-s.host.entered
 	loseWorker()
 	<-due
-	s.host.mu.Lock()
-	for _, attempt := range s.host.attempts {
-		attempt.running = false
-		close(attempt.ended)
-	}
-	s.host.mu.Unlock()
+	s.host.endAttempts()
 	s.expectRuns("before the stop", "job", "running")
 
 	s.must(id, deploy.RuntimeActionStop)
@@ -743,7 +808,7 @@ func TestCronScheduleIsHeldWhileAnActionRuns(t *testing.T) {
 	s.advance(cronPeriod)
 	s.runDue()
 	s.expectRuns("while the stop runs", "job")
-	if err := s.apply(stop, id, deploy.RuntimeActionStop); err != nil {
+	if err := s.apply(stop); err != nil {
 		t.Fatal(err)
 	}
 	s.runDue()
@@ -964,6 +1029,28 @@ func TestWorkerStartIgnoresStoppedContainersOfFinishedDeployments(t *testing.T) 
 
 // Older workers released the volume of a stopped service when they started, and
 // a deploy that fails leaves the previous deployment without its volume.
+// A deploy in another worker process can take the volume while the restart
+// waits for the old container to stop.
+func TestRestartDoesNotStartAContainerThatLostItsVolumeMeanwhile(t *testing.T) {
+	t.Parallel()
+	s := newActionStack(t)
+	id, volumeID := s.volumeDeployment("db", "db")
+	s.host.stopping = func() {
+		if err := s.leases().DetachDeployment(s.ctx, id, ""); err != nil {
+			t.Error(err)
+		}
+		if _, err := s.attach(volumeID, "dep_second_writer"); err != nil {
+			t.Error(err)
+		}
+	}
+	if err := s.run(id, deploy.RuntimeActionRestart); err == nil || !strings.Contains(err.Error(), "in use by another deployment") {
+		t.Fatalf("restart error = %v, want the volume conflict", err)
+	}
+	if s.host.isRunning(id) {
+		t.Fatal("the old container writes to a volume that another deployment holds")
+	}
+}
+
 func TestRestartTakesAVolumeItNoLongerHolds(t *testing.T) {
 	t.Parallel()
 	s := newActionStack(t)

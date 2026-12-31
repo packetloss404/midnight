@@ -3,7 +3,6 @@
 package observability
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -346,16 +345,14 @@ func dockerStatsRequestOptions() dockerclient.ContainerStatsOptions {
 	}
 }
 
+// parseDockerLogStream splits a log into its lines, however long they are. The
+// store redacts and shortens them.
 func parseDockerLogStream(raw []byte, stream string) []dockerLogLine {
-	scanner := bufio.NewScanner(bytes.NewReader(raw))
-	scanner.Buffer(make([]byte, 64<<10), MaxMessageBytes+128)
 	out := make([]dockerLogLine, 0)
-	index := 0
-	for scanner.Scan() {
-		text := scanner.Text()
+	for line := range bytes.Lines(raw) {
+		text := strings.TrimSuffix(strings.TrimSuffix(string(line), "\n"), "\r")
 		at, message := splitDockerTimestamp(text)
-		out = append(out, dockerLogLine{at: at, stream: stream, message: message, index: index})
-		index++
+		out = append(out, dockerLogLine{at: at, stream: stream, message: message, index: len(out)})
 	}
 	return out
 }
@@ -364,10 +361,29 @@ func splitDockerTimestamp(line string) (time.Time, string) {
 	timestamp, message, found := strings.Cut(line, " ")
 	if found {
 		if at, err := time.Parse(time.RFC3339Nano, timestamp); err == nil {
-			return at.UTC(), message
+			return at.UTC(), joinDockerLogChunks(message, timestamp+" ")
 		}
 	}
 	return time.Now().UTC(), line
+}
+
+// dockerLogChunk is where Docker splits a long line.
+const dockerLogChunk = 16 << 10
+
+// joinDockerLogChunks removes the copies of a line's timestamp that Docker puts
+// in front of each further chunk. One of them inside a secret would hide the
+// secret from the redaction.
+func joinDockerLogChunks(message, timestamp string) string {
+	var joined strings.Builder
+	for len(message) > dockerLogChunk && strings.HasPrefix(message[dockerLogChunk:], timestamp) {
+		joined.WriteString(message[:dockerLogChunk])
+		message = message[dockerLogChunk+len(timestamp):]
+	}
+	if joined.Len() == 0 {
+		return message
+	}
+	joined.WriteString(message)
+	return joined.String()
 }
 
 func scopeFromDockerLabels(labels map[string]string) (Scope, bool) {

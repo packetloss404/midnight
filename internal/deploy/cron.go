@@ -227,41 +227,42 @@ func ActivateCronTx(ctx context.Context, tx *pg.Tx, activation CronActivation, n
 	return err
 }
 
-// RunDue advances bounded UTC cursors and executes at most one no-overlap
+// RunDue advances bounded UTC cursors and starts at most one no-overlap
 // occurrence per scope. It is safe to call from multiple worker processes.
-func (e *CronExecutor) RunDue(ctx context.Context) error {
+//
+// It does not wait for the runs, because one that takes hours must not make
+// other services miss their times. The returned function does. What goes wrong
+// goes to report, which must be safe for concurrent use and hears nothing more
+// once ctx ends.
+func (e *CronExecutor) RunDue(ctx context.Context, report func(error)) (wait func()) {
+	var runs sync.WaitGroup
+	check := func(err error) {
+		if err != nil && ctx.Err() == nil {
+			report(err)
+		}
+	}
 	if e == nil || e.Store == nil || e.Runner == nil || e.Variables == nil {
-		return errors.New("cron executor is not configured")
+		check(errors.New("cron executor is not configured"))
+		return runs.Wait
 	}
-	now := e.now()
+	start := func(run CronOccurrence) {
+		runs.Go(func() { check(e.execute(ctx, run)) })
+	}
 	cursors, err := e.Store.enabled(ctx)
-	if err != nil {
-		return err
-	}
-	var errs []error
+	check(err)
 	for _, cursor := range cursors {
-		run, err := e.Store.advance(ctx, cursor, now)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		if run == nil {
-			continue
-		}
-		if err := e.execute(ctx, *run); err != nil {
-			errs = append(errs, err)
+		run, err := e.Store.advance(ctx, cursor, e.now())
+		check(err)
+		if run != nil {
+			start(*run)
 		}
 	}
-	retries, err := e.Store.readyRetries(ctx, now)
-	if err != nil {
-		errs = append(errs, err)
-	}
+	retries, err := e.Store.readyRetries(ctx, e.now())
+	check(err)
 	for _, run := range retries {
-		if err := e.execute(ctx, run); err != nil {
-			errs = append(errs, err)
-		}
+		start(run)
 	}
-	return errors.Join(errs...)
+	return runs.Wait
 }
 
 // CronExecutor materializes exact variable-version refs only for an active
