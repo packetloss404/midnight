@@ -3,6 +3,8 @@ package docker
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -137,44 +139,69 @@ func TestScheduleRejectsMountSourceNotDerivedFromVolumeID(t *testing.T) {
 	}
 }
 
-func TestObserveVolumeAttachmentsReturnsOnlyRunningManagedMounts(t *testing.T) {
+func TestObserveVolumeAttachmentsMarksStoppedContainers(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	adapter, _ := newTestAdapter(t)
-	req := runtime.ScheduleRequest{
-		DeploymentID: "dep_observed", InstanceID: "inst_observed",
-		ProjectID: "prj", EnvironmentID: "env", ServiceID: "svc",
-		Image:          "registry.example/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-		IdempotencyKey: "observed", Replicas: 1,
-		Mounts: []runtime.ScheduleMount{{
-			VolumeID: "vol_data", Source: "midnight-vol_data",
-			Target: "/data", IsVolume: true,
-		}},
+	adapter, engine := newTestAdapter(t)
+	schedule := func(name string) runtime.ScheduleRequest {
+		t.Helper()
+		req := runtime.ScheduleRequest{
+			DeploymentID: "dep_" + name, InstanceID: "inst_" + name,
+			ProjectID: "prj", EnvironmentID: "env", ServiceID: "svc",
+			Image:          "registry.example/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			IdempotencyKey: name, Replicas: 1,
+			Mounts: []runtime.ScheduleMount{{
+				VolumeID: "vol_data", Source: "midnight-vol_data",
+				Target: "/data", IsVolume: true,
+			}},
+		}
+		if _, err := adapter.Schedule(ctx, req); err != nil {
+			t.Fatalf("Schedule: %v", err)
+		}
+		return req
 	}
-	if _, err := adapter.Schedule(ctx, req); err != nil {
-		t.Fatalf("Schedule: %v", err)
+	expect := func(when, deploymentID string, want ...string) {
+		t.Helper()
+		observed, err := adapter.ObserveVolumeAttachments(ctx, deploymentID)
+		if err != nil {
+			t.Fatalf("%s: %v", when, err)
+		}
+		got := make([]string, 0, len(observed))
+		for _, item := range observed {
+			state := "running"
+			if item.Stopped {
+				state = "stopped"
+			}
+			if item.VolumeID != "vol_data" || item.Source != "midnight-vol_data" || item.MountPath != "/data" ||
+				item.InstanceID != "inst_"+strings.TrimPrefix(item.DeploymentID, "dep_") ||
+				item.ProjectID != "prj" || item.EnvironmentID != "env" || item.ServiceID != "svc" {
+				t.Fatalf("%s: observed %+v", when, item)
+			}
+			got = append(got, item.DeploymentID+" "+state)
+		}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("%s: observed %q, want %q", when, got, want)
+		}
 	}
-	if got, err := adapter.ObserveVolumeAttachments(ctx); err != nil || len(got) != 0 {
-		t.Fatalf("observed before start = %+v err=%v, want none", got, err)
-	}
-	if err := adapter.Start(ctx, req.DeploymentID, req.InstanceID); err != nil {
+
+	current, old := schedule("current"), schedule("old")
+	expect("before the start", "", "dep_current stopped", "dep_old stopped")
+	if err := adapter.Start(ctx, current.DeploymentID, current.InstanceID); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	got, err := adapter.ObserveVolumeAttachments(ctx)
-	if err != nil {
-		t.Fatalf("ObserveVolumeAttachments: %v", err)
-	}
-	if len(got) != 1 || got[0].VolumeID != "vol_data" ||
-		got[0].DeploymentID != req.DeploymentID || got[0].InstanceID != req.InstanceID ||
-		got[0].ProjectID != "prj" || got[0].EnvironmentID != "env" ||
-		got[0].ServiceID != "svc" || got[0].MountPath != "/data" {
-		t.Fatalf("observed = %+v, want running durable mount", got)
-	}
-	if err := adapter.Stop(ctx, req.DeploymentID, req.InstanceID, time.Second); err != nil {
+	expect("after the start", "", "dep_current running", "dep_old stopped")
+	expect("for one deployment", old.DeploymentID, "dep_old stopped")
+	if err := adapter.Stop(ctx, current.DeploymentID, current.InstanceID, time.Second); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
-	if got, err := adapter.ObserveVolumeAttachments(ctx); err != nil || len(got) != 0 {
-		t.Fatalf("observed after stop = %+v err=%v, want none", got, err)
+	expect("after the stop", current.DeploymentID, "dep_current stopped")
+
+	// The container cleanup removes containers while the worker starts.
+	engine.failInspect = errors.New("Error response from daemon: No such container: gone")
+	expect("when the containers disappear after the list", "")
+	engine.failInspect = errors.New("daemon is unreachable")
+	if _, err := adapter.ObserveVolumeAttachments(ctx, ""); err == nil {
+		t.Fatal("an incomplete observation must not look like missing containers")
 	}
 }
 

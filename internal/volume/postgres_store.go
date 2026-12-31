@@ -328,6 +328,11 @@ func (s *PostgresStore) Delete(ctx context.Context, id string) error {
 		return err
 	}
 	return s.Pool.WithTx(ctx, func(tx *pg.Tx) error {
+		// Attachments are recorded under the same row lock, so none can appear
+		// between the check and the delete.
+		if _, err := s.GetInTx(ctx, tx, id, true); err != nil {
+			return err
+		}
 		var count int
 		if err := tx.QueryRow(ctx,
 			`SELECT COUNT(*) FROM volume_attachments WHERE volume_id = $1 AND status IN ('pending','active')`,
@@ -515,7 +520,7 @@ func (s *PostgresStore) ActivateAttachment(ctx context.Context, attachmentID str
 		}
 		_, err := tx.Exec(ctx,
 			`UPDATE volumes
-			    SET status = CASE WHEN status IN ('soft_deleted','deleted') THEN status ELSE 'attached' END,
+			    SET status = CASE WHEN status IN ('restore_staged','restore_retained','soft_deleted','deleted') THEN status ELSE 'attached' END,
 			        updated_at = $1,
 			        resource_version = resource_version + 1
 			  WHERE id = $2`,

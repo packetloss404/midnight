@@ -97,7 +97,7 @@ type PreparedAttachments struct {
 	Mounts     []AttachedVolume
 }
 
-// ObservedAttachment is runtime evidence for one running container mount.
+// ObservedAttachment is runtime evidence for one container mount.
 type ObservedAttachment struct {
 	VolumeID      string
 	DeploymentID  string
@@ -108,6 +108,8 @@ type ObservedAttachment struct {
 	Source        string
 	MountPath     string
 	ReadOnly      bool
+	// Stopped means the container does not run but can be started again.
+	Stopped bool
 }
 
 // RequiresSerialTakeover validates durable service volume intent without
@@ -190,12 +192,23 @@ func (m *Manager) DetachInstance(ctx context.Context, dep DeploymentAttachments,
 // ReconcileObserved repairs attachment truth from a complete, successful
 // Docker observation. It fails before writes if Docker reports two live
 // writers or any cross-scope/mount mismatch.
+//
+// A stopped container only keeps the attachment it already has, so that nothing
+// else takes the volume before a restart. It is not a writer: it never fails the
+// reconcile, creates no attachment, and gives way to a running container. The
+// caller passes only stopped containers that can still be started again.
 func (m *Manager) ReconcileObserved(ctx context.Context, observed []ObservedAttachment) error {
 	if m == nil || m.Store == nil {
 		return errors.New("volume manager: store is required")
 	}
+	type holder struct{ volumeID, deploymentID, instanceID string }
+	stopped := make(map[holder]bool)
 	byVolume := make(map[string]ObservedAttachment, len(observed))
 	for _, item := range observed {
+		if item.Stopped {
+			stopped[holder{item.VolumeID, item.DeploymentID, item.InstanceID}] = true
+			continue
+		}
 		if prior, exists := byVolume[item.VolumeID]; exists &&
 			(prior.DeploymentID != item.DeploymentID || prior.InstanceID != item.InstanceID) {
 			return &LifecycleError{
@@ -241,12 +254,18 @@ func (m *Manager) ReconcileObserved(ctx context.Context, observed []ObservedAtta
 			if hasLive && attachment.DeploymentID == live.DeploymentID && attachment.InstanceID == live.InstanceID {
 				continue
 			}
+			if !hasLive && stopped[holder{vol.ID, attachment.DeploymentID, attachment.InstanceID}] {
+				continue
+			}
 			if err := m.Store.MarkAttachmentDetached(ctx, attachment.ID, m.now()); err != nil {
 				return fmt.Errorf("volume manager: detach stale attachment %s: %w", attachment.ID, err)
 			}
 		}
 	}
 	for _, item := range observed {
+		if item.Stopped {
+			continue
+		}
 		claim, err := m.Store.RecordAttachment(ctx, Attachment{
 			VolumeID:      item.VolumeID,
 			DeploymentID:  item.DeploymentID,
@@ -266,6 +285,86 @@ func (m *Manager) ReconcileObserved(ctx context.Context, observed []ObservedAtta
 		}
 	}
 	return nil
+}
+
+// HoldForRestart makes sure that a deployment holds every volume its containers
+// mount before they are started again. Usually it still does. The lease can be
+// gone when a deploy that was to replace the deployment failed, or when an older
+// worker released it while the service was stopped. It is then taken again,
+// unless the volume is deleted or another deployment holds it. After an error
+// the deployment holds what it held before.
+func (m *Manager) HoldForRestart(ctx context.Context, observed []ObservedAttachment) error {
+	if m == nil || m.Store == nil {
+		return errors.New("volume manager: store is required")
+	}
+	var taken PreparedAttachments
+	for _, item := range observed {
+		claim, isNew, err := m.claimForRestart(ctx, item)
+		if isNew {
+			taken.Claims = append(taken.Claims, claim)
+		}
+		if err != nil {
+			m.detachPrepared(ctx, taken)
+			return err
+		}
+	}
+	return m.ActivatePrepared(ctx, taken)
+}
+
+func (m *Manager) claimForRestart(ctx context.Context, item ObservedAttachment) (claim Attachment, isNew bool, err error) {
+	attachments, err := m.Store.ListAttachments(ctx, item.VolumeID)
+	if err != nil {
+		return claim, false, fmt.Errorf("volume manager: list attachments for %s: %w", item.VolumeID, err)
+	}
+	held := false
+	var sequence int64
+	for _, attachment := range attachments {
+		if attachment.DeploymentID == item.DeploymentID && attachment.InstanceID == item.InstanceID {
+			held = attachment.Status == AttachmentPending || attachment.Status == AttachmentActive
+			sequence = attachment.Sequence
+		}
+	}
+	if !held {
+		claim, err = m.Store.RecordAttachment(ctx, Attachment{
+			VolumeID:      item.VolumeID,
+			DeploymentID:  item.DeploymentID,
+			InstanceID:    item.InstanceID,
+			ProjectID:     item.ProjectID,
+			ServiceID:     item.ServiceID,
+			EnvironmentID: item.EnvironmentID,
+			MountPath:     item.MountPath,
+			Status:        AttachmentPending,
+			Sequence:      sequence,
+			AttachedAt:    m.now(),
+		})
+		switch {
+		case errors.Is(err, ErrVolumeAttached):
+			return claim, false, &LifecycleError{
+				FailureCode: failurecodes.VolumeAttached,
+				Message:     fmt.Sprintf("volume %s is in use by another deployment, so this deployment cannot be restarted", item.VolumeID),
+			}
+		case errors.Is(err, ErrVolumeNotFound):
+			return claim, false, deletedVolumeError(item.VolumeID)
+		case err != nil:
+			return claim, false, fmt.Errorf("volume manager: reserve attachment %s: %w", item.VolumeID, err)
+		}
+	}
+	// Look at the volume only now: a held volume can no longer be deleted.
+	vol, err := m.Store.Get(ctx, item.VolumeID)
+	if err != nil && !errors.Is(err, ErrVolumeNotFound) {
+		return claim, !held, fmt.Errorf("volume manager: lookup %s: %w", item.VolumeID, err)
+	}
+	if err != nil || vol.Status == StatusSoftDeleted || vol.Status == StatusDeleted {
+		return claim, !held, deletedVolumeError(item.VolumeID)
+	}
+	return claim, !held, nil
+}
+
+func deletedVolumeError(volumeID string) error {
+	return &LifecycleError{
+		FailureCode: failurecodes.ResourceValidationFailed,
+		Message:     fmt.Sprintf("volume %s is deleted, so this deployment cannot be restarted; deploy the service again", volumeID),
+	}
 }
 
 // PrepareServiceDeployment loads volume ids and mount paths from PostgreSQL

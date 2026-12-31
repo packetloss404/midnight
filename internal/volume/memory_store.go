@@ -286,16 +286,23 @@ func (s *MemoryStore) RecordAttachment(ctx context.Context, attach Attachment) (
 	if attach.Status == "" {
 		attach.Status = AttachmentPending
 	}
-	// Dedupe on (deployment_id, instance_id, volume_id) per migrations/0008.
+	// Dedupe on (deployment_id, instance_id, volume_id) per migrations/0008. An
+	// earlier attachment gives no right to a volume that has another writer now.
+	previousID := ""
 	for id, existing := range s.attachments {
-		if existing.DeploymentID == attach.DeploymentID && existing.InstanceID == attach.InstanceID && existing.VolumeID == attach.VolumeID {
-			attach.ID = id
-			s.attachments[id] = attach
-			return attach, nil
+		if existing.VolumeID != attach.VolumeID {
+			continue
 		}
-		if existing.VolumeID == attach.VolumeID && (existing.Status == AttachmentPending || existing.Status == AttachmentActive) {
+		if existing.DeploymentID == attach.DeploymentID && existing.InstanceID == attach.InstanceID {
+			previousID = id
+		} else if existing.Status == AttachmentPending || existing.Status == AttachmentActive {
 			return Attachment{}, ErrVolumeAttached
 		}
+	}
+	if previousID != "" {
+		attach.ID = previousID
+		s.attachments[previousID] = attach
+		return attach, nil
 	}
 	s.attachments[attach.ID] = attach
 	s.attachOrder = append(s.attachOrder, attach.ID)
@@ -333,7 +340,10 @@ func (s *MemoryStore) ActivateAttachment(ctx context.Context, attachmentID strin
 	a.DetachedAt = time.Time{}
 	s.attachments[attachmentID] = a
 	v := s.volumes[a.VolumeID]
-	if v.Status != StatusSoftDeleted && v.Status != StatusDeleted {
+	switch v.Status {
+	case StatusRestoreStaged, StatusRestoreRetained, StatusSoftDeleted, StatusDeleted:
+		// Attached volumes are mounted by the next deploy; these must not be.
+	default:
 		v.Status = StatusAttached
 		v.UpdatedAt = s.now()
 		s.volumes[a.VolumeID] = v

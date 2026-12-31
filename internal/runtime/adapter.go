@@ -289,10 +289,10 @@ type VolumeAttachment struct {
 	ReadOnly     bool
 }
 
-// ObservedVolumeAttachment is live runtime evidence recovered from a running
-// managed container. It is intentionally optional on RuntimeAdapter; the
-// single-host Docker worker uses it to reconcile Postgres attachment truth
-// after a process restart.
+// ObservedVolumeAttachment is runtime evidence for one volume mount of a managed
+// container. It is intentionally optional on RuntimeAdapter; the single-host
+// Docker worker uses it to reconcile Postgres attachment truth after a process
+// restart, and to find the volumes that a restart would mount.
 type ObservedVolumeAttachment struct {
 	VolumeID      string
 	DeploymentID  string
@@ -303,6 +303,9 @@ type ObservedVolumeAttachment struct {
 	Source        string
 	MountPath     string
 	ReadOnly      bool
+	// Stopped means the container exists but does not run, so it writes nothing
+	// until it is started again.
+	Stopped bool
 }
 
 // PullVerifyResult records whether image signature verification succeeded

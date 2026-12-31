@@ -102,6 +102,13 @@ type VolumeLeaseReleaser interface {
 	DetachDeployment(ctx context.Context, deploymentID, instanceID string) error
 }
 
+// RuntimeActionVolumes keeps the volume leases of a deployment in step with
+// what an action does to its containers.
+type RuntimeActionVolumes interface {
+	VolumeLeaseReleaser
+	HoldForRestart(ctx context.Context, deploymentID string) error
+}
+
 type ActionExecutor struct {
 	Store     RuntimeActionStore
 	Runtime   RuntimeActionRuntime
@@ -110,7 +117,7 @@ type ActionExecutor struct {
 	// Cron is nil when the runtime cannot run cron services.
 	Cron RuntimeActionCron
 	// Volumes is nil only in tests without volumes.
-	Volumes       VolumeLeaseReleaser
+	Volumes       RuntimeActionVolumes
 	Operations    OperationUpdater
 	Cancels       CancelChecker
 	StopGrace     time.Duration
@@ -234,6 +241,14 @@ func (e ActionExecutor) Execute(ctx context.Context, job queue.Job) (ExecutionOu
 		if !record.DeploymentActive {
 			return e.fail(ctx, out, record.ID, failurecodes.ResourceConflict,
 				errors.New("restart requires the active deployment"))
+		}
+		if e.Volumes != nil && !cron {
+			// Docker mounts the volumes of the existing container again, whoever
+			// owns them by now. Check before anything is stopped. A failure later
+			// on keeps the volumes, because the container may be running.
+			if err := e.Volumes.HoldForRestart(ctx, record.DeploymentID); err != nil {
+				return e.fail(ctx, out, record.ID, failureCodeFromError(err, failurecodes.InternalError), err)
+			}
 		}
 		if record.Step == "" {
 			if cron {

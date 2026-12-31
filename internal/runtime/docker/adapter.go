@@ -611,26 +611,34 @@ func (a *Adapter) Reconcile(ctx context.Context) error {
 	return nil
 }
 
-// ObserveVolumeAttachments returns only mounts proven on running,
-// Midnight-managed containers. Stopped/missing containers do not own a writer
-// lease and are omitted so the durable reconciler can mark them detached.
-func (a *Adapter) ObserveVolumeAttachments(ctx context.Context) ([]runtime.ObservedVolumeAttachment, error) {
+// ObserveVolumeAttachments returns the volume mounts of the Midnight-managed
+// containers of one deployment, or of every deployment when deploymentID is
+// empty. Mounts of stopped containers are marked: whether such a container may
+// keep its volume depends on its deployment, which the adapter does not know.
+func (a *Adapter) ObserveVolumeAttachments(ctx context.Context, deploymentID string) ([]runtime.ObservedVolumeAttachment, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	containers, err := a.client.ContainerList(ctx, map[string]string{
-		LabelManagedBy: LabelManagedByV,
-	})
+	filter := map[string]string{LabelManagedBy: LabelManagedByV}
+	if deploymentID != "" {
+		filter[LabelDeployment] = deploymentID
+	}
+	containers, err := a.client.ContainerList(ctx, filter)
 	if err != nil {
 		return nil, newError(failurecodes.AgentRuntimeUnavailable, "docker container list failed", err.Error())
 	}
 	out := make([]runtime.ObservedVolumeAttachment, 0)
 	for _, summary := range containers {
 		inspect, err := a.client.ContainerInspect(ctx, summary.ID)
+		if isNotFound(err) {
+			// The container cleanup runs at the same time and can remove a
+			// container between the list and this call.
+			continue
+		}
 		if err != nil {
 			return nil, newError(failurecodes.AgentRuntimeUnavailable, "docker container inspect failed", err.Error())
 		}
-		if inspect.State == nil || !inspect.State.Running || inspect.Config == nil {
+		if inspect.State == nil || inspect.Config == nil {
 			continue
 		}
 		labels := inspect.Config.Labels
@@ -648,6 +656,7 @@ func (a *Adapter) ObserveVolumeAttachments(ctx context.Context) ([]runtime.Obser
 				Source:        item.Name,
 				MountPath:     item.Destination,
 				ReadOnly:      !item.RW,
+				Stopped:       !inspect.State.Running,
 			})
 		}
 	}

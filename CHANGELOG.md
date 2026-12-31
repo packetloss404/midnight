@@ -85,6 +85,12 @@ package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
   because the volume still counted as attached, and `remove` did not release it
   either. A volume stays held while its container may still run, for example
   after a failed stop.
+- A stopped service keeps its volume when the worker restarts. The worker used
+  to release it, so the volume could be deleted or taken by another deployment,
+  and `midnight restart` mounted it anyway. A restart now takes the volume first
+  and fails if it is deleted or in use by another deployment. This also protects
+  services that were stopped before the upgrade. See
+  [volumes](docs/runtime/volumes.md#which-deployment-holds-a-volume).
 - Containers of a deleted service no longer make every log collection pass
   report an error.
 - Changeset, operation group and GitHub source reads retry transient

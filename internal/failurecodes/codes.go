@@ -331,7 +331,8 @@ const (
 	// that would shrink the declared size. Resize UP is allowed.
 	VolumeResizeDownUnsupported Code = "VOLUME_RESIZE_DOWN_UNSUPPORTED"
 	// VolumeAttached rejects DELETE /volumes/{id} when an attachment
-	// row in the pending or active state still references the volume.
+	// row in the pending or active state still references the volume, and
+	// a deploy or restart when that attachment is another deployment's.
 	VolumeAttached Code = "VOLUME_ATTACHED"
 	// ServiceDeleteRunning rejects DELETE /services/{id} while the service
 	// still has running or in-flight deployment intent. Deleting then would
@@ -750,7 +751,7 @@ var recoveryHints = map[Code]string{
 	VolumeQuotaUnsupported:                 "Mount `/var/lib/midnight` on xfs (with prjquota) or ext4 (with quota) and remount.",
 	VolumeReplicasUnsupported:              "Reduce service replicas to 1 before attaching a volume, or remove the volume attachment to scale beyond one replica.",
 	VolumeResizeDownUnsupported:            "Volumes can only be resized UP; create a smaller volume and migrate data manually if you need a smaller backing store.",
-	VolumeAttached:                         "Detach the volume from every active deployment before deleting it; redeploy the service without the volume attachment first.",
+	VolumeAttached:                         "Stop and remove the deployment that holds the volume, then try again. If a restart was refused, deploy the service again instead.",
 	ServiceDeleteRunning:                   "Stop the service's current deployment (or wait for the in-flight one to finish), then delete the service.",
 	ServiceDeleteBlocked:                   "Clear what the problem details name, then retry the delete: stop or remove the deployment that holds a volume, close the pull-request preview, or let the source upload finish.",
 	DeploySuperseded:                       "Another deployment for the same (service, environment) won the supersede race; this attempt was rolled back cleanly.",

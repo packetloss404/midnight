@@ -411,3 +411,165 @@ func TestManagerDetachInstanceReleasesARetiredVolume(t *testing.T) {
 		t.Fatalf("volume = %s, want it to stay retired", got.Status)
 	}
 }
+
+// heldVolume creates a volume that a deployment holds, and the mount that its
+// container has.
+func heldVolume(t *testing.T, store *MemoryStore, name, deploymentID string) (Volume, ObservedAttachment) {
+	t.Helper()
+	ctx := context.Background()
+	vol, err := store.Create(ctx, VolumeCreateInput{ProjectID: "p", EnvironmentID: "e", ServiceID: "s", Name: name, MountPath: "/" + name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, err := store.RecordAttachment(ctx, Attachment{
+		VolumeID: vol.ID, DeploymentID: deploymentID, InstanceID: "r0", ProjectID: "p", ServiceID: "s", EnvironmentID: "e",
+		MountPath: vol.MountPath, Status: AttachmentPending, Sequence: 7,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ActivateAttachment(ctx, claim.ID); err != nil {
+		t.Fatal(err)
+	}
+	return vol, ObservedAttachment{
+		VolumeID: vol.ID, DeploymentID: deploymentID, InstanceID: "r0", ProjectID: "p", ServiceID: "s", EnvironmentID: "e",
+		Source: DockerVolumeName(vol.ID), MountPath: vol.MountPath,
+	}
+}
+
+func expectWriter(t *testing.T, store *MemoryStore, volumeID, want string) {
+	t.Helper()
+	attachments, err := store.ListAttachments(context.Background(), volumeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := ""
+	for _, attachment := range attachments {
+		if attachment.Status != AttachmentDetached {
+			got += attachment.DeploymentID + " " + string(attachment.Status)
+		}
+	}
+	if got != want {
+		t.Fatalf("volume %s is held by %q, want %q", volumeID, got, want)
+	}
+}
+
+func TestManagerReconcileObservedTreatsStoppedContainersAsHoldersNotWriters(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	mgr, store, _ := newManagerHarness(t)
+	kept, keptMount := heldVolume(t, store, "kept", "dep_kept")
+	lost, _ := heldVolume(t, store, "lost", "dep_lost")
+	free, freeMount := heldVolume(t, store, "free", "dep_free")
+	if err := store.DetachDeployment(ctx, "dep_free", ""); err != nil {
+		t.Fatal(err)
+	}
+	shared, runningMount := heldVolume(t, store, "shared", "dep_old")
+	sharedMount := runningMount
+	runningMount.DeploymentID = "dep_new"
+	unknownMount := keptMount
+	unknownMount.VolumeID, unknownMount.MountPath = "vol_unknown", "/elsewhere"
+	otherMount := keptMount
+	otherMount.DeploymentID = "dep_other"
+	for _, mount := range []*ObservedAttachment{&keptMount, &freeMount, &sharedMount, &unknownMount, &otherMount} {
+		mount.Stopped = true
+	}
+
+	if err := mgr.ReconcileObserved(ctx, []ObservedAttachment{
+		unknownMount, otherMount, keptMount, freeMount, sharedMount, runningMount,
+	}); err != nil {
+		t.Fatalf("a stopped container failed the reconcile: %v", err)
+	}
+	expectWriter(t, store, kept.ID, "dep_kept active")
+	expectWriter(t, store, lost.ID, "")
+	expectWriter(t, store, free.ID, "")
+	expectWriter(t, store, shared.ID, "dep_new active")
+
+	// Two running containers are still a conflict that needs a person.
+	sharedMount.Stopped = false
+	var lifecycle *LifecycleError
+	if err := mgr.ReconcileObserved(ctx, []ObservedAttachment{sharedMount, runningMount}); !errors.As(err, &lifecycle) || lifecycle.FailureCode != failurecodes.VolumeAttached {
+		t.Fatalf("two running writers: %v, want VOLUME_ATTACHED", err)
+	}
+}
+
+func TestManagerHoldForRestartTakesAllVolumesOrNone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	mgr, store, _ := newManagerHarness(t)
+	held, heldMount := heldVolume(t, store, "held", "dep")
+	free, freeMount := heldVolume(t, store, "free", "dep_free")
+	contested, contestedMount := heldVolume(t, store, "contested", "dep_free")
+	if err := store.DetachDeployment(ctx, "dep_free", ""); err != nil {
+		t.Fatal(err)
+	}
+	freeMount.DeploymentID, contestedMount.DeploymentID = "dep", "dep"
+	mounts := []ObservedAttachment{heldMount, freeMount, contestedMount}
+	hold := func(want failurecodes.Code) {
+		t.Helper()
+		err := mgr.HoldForRestart(ctx, mounts)
+		var lifecycle *LifecycleError
+		if want == "" && err != nil || want != "" && (!errors.As(err, &lifecycle) || lifecycle.FailureCode != want) {
+			t.Fatalf("HoldForRestart = %v, want %q", err, want)
+		}
+	}
+
+	other, err := store.RecordAttachment(ctx, Attachment{
+		VolumeID: contested.ID, DeploymentID: "dep_other", InstanceID: "r0", ProjectID: "p", ServiceID: "s", EnvironmentID: "e",
+		MountPath: contested.MountPath, Status: AttachmentPending,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hold(failurecodes.VolumeAttached)
+	expectWriter(t, store, held.ID, "dep active")
+	expectWriter(t, store, free.ID, "")
+	expectWriter(t, store, contested.ID, "dep_other pending")
+
+	if err := store.MarkAttachmentDetached(ctx, other.ID, mgr.now()); err != nil {
+		t.Fatal(err)
+	}
+	hold("")
+	for _, vol := range []Volume{held, free, contested} {
+		expectWriter(t, store, vol.ID, "dep active")
+	}
+
+	if err := store.DetachDeployment(ctx, "dep", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Delete(ctx, contested.ID); err != nil {
+		t.Fatal(err)
+	}
+	hold(failurecodes.ResourceValidationFailed)
+	expectWriter(t, store, free.ID, "")
+	contestedMount.VolumeID = "vol_unknown"
+	mounts = []ObservedAttachment{freeMount, contestedMount}
+	hold(failurecodes.ResourceValidationFailed)
+	expectWriter(t, store, free.ID, "")
+}
+
+func TestMemoryStoreEarlierAttachmentGivesNoRightToATakenVolume(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	_, store, _ := newManagerHarness(t)
+	vol, mount := heldVolume(t, store, "data", "dep_first")
+	if err := store.DetachDeployment(ctx, "dep_first", ""); err != nil {
+		t.Fatal(err)
+	}
+	claim := func(deploymentID string) error {
+		_, err := store.RecordAttachment(ctx, Attachment{
+			VolumeID: vol.ID, DeploymentID: deploymentID, InstanceID: "r0", ProjectID: "p", ServiceID: "s", EnvironmentID: "e",
+			MountPath: mount.MountPath, Status: AttachmentPending,
+		})
+		return err
+	}
+	if err := claim("dep_second"); err != nil {
+		t.Fatal(err)
+	}
+	// The store walks a map, so one attempt could pass by chance.
+	for i := 0; i < 50; i++ {
+		if err := claim("dep_first"); !errors.Is(err, ErrVolumeAttached) {
+			t.Fatalf("attempt %d: %v, want ErrVolumeAttached", i, err)
+		}
+	}
+}

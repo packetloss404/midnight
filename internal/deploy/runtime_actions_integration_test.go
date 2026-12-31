@@ -176,10 +176,6 @@ func (s *actionStack) cronDeployment(service, name string) string {
 func (s *actionStack) volumeDeployment(service, name string) (deploymentID, volumeID string) {
 	s.t.Helper()
 	id := s.deployment(service, name)
-	if _, err := deploy.NewInstanceStore(s.pool).Ensure(s.ctx, id, 1); err != nil {
-		s.t.Fatal(err)
-	}
-	s.exec(`UPDATE deployment_instances SET desired_state='running',observed_state='running' WHERE deployment_id=$1`, id)
 	created, err := s.volumes.Create(s.ctx, volume.VolumeCreateInput{
 		ProjectID: actionProject, ServiceID: "svc_" + service, EnvironmentID: actionEnvironment,
 		Name: "data", SizeBytes: 1024, MountPath: "/data",
@@ -187,6 +183,7 @@ func (s *actionStack) volumeDeployment(service, name string) (deploymentID, volu
 	if err != nil {
 		s.t.Fatal(err)
 	}
+	s.mount(id, created)
 	attachment, err := s.attach(created.ID, id)
 	if err != nil {
 		s.t.Fatal(err)
@@ -194,8 +191,37 @@ func (s *actionStack) volumeDeployment(service, name string) (deploymentID, volu
 	if err := s.volumes.ActivateAttachment(s.ctx, attachment.ID); err != nil {
 		s.t.Fatal(err)
 	}
-	s.host.set(id, true)
 	return id, created.ID
+}
+
+// mount starts the container of a deployment with the volume, without
+// recording an attachment.
+func (s *actionStack) mount(deploymentID string, v volume.Volume) {
+	s.t.Helper()
+	if _, err := deploy.NewInstanceStore(s.pool).Ensure(s.ctx, deploymentID, 1); err != nil {
+		s.t.Fatal(err)
+	}
+	s.exec(`UPDATE deployment_instances SET desired_state='running',observed_state='running' WHERE deployment_id=$1`, deploymentID)
+	s.host.set(deploymentID, true)
+	s.host.mu.Lock()
+	defer s.host.mu.Unlock()
+	s.host.mounts[deploymentID] = runtime.ObservedVolumeAttachment{
+		VolumeID: v.ID, DeploymentID: deploymentID, InstanceID: deploy.ReplicaInstanceID(deploymentID, 0),
+		ProjectID: v.ProjectID, ServiceID: v.ServiceID, EnvironmentID: v.EnvironmentID,
+		Source: volume.DockerVolumeName(v.ID), MountPath: v.MountPath,
+	}
+}
+
+func (s *actionStack) leases() deploy.VolumeLeases {
+	return deploy.VolumeLeases{Runtime: s.host, Volumes: volume.NewManager(s.volumes, nil), Pool: s.pool}
+}
+
+// startWorker runs the volume check of a worker start.
+func (s *actionStack) startWorker() {
+	s.t.Helper()
+	if err := s.leases().Reconcile(s.ctx); err != nil {
+		s.t.Fatalf("the worker does not start: %v", err)
+	}
 }
 
 func (s *actionStack) attach(volumeID, deploymentID string) (volume.Attachment, error) {
@@ -239,7 +265,7 @@ func (s *actionStack) apply(result api.DeploymentActionResult, deploymentID stri
 	}
 	_, err = deploy.ActionExecutor{
 		Store: s.actions, Runtime: s.host, Instances: deploy.NewInstanceStore(s.pool),
-		Cron: s.cron, Volumes: s.volumes, Operations: api.NewPostgresOperationStore(s.pool), StopGrace: time.Second,
+		Cron: s.cron, Volumes: s.leases(), Operations: api.NewPostgresOperationStore(s.pool), StopGrace: time.Second,
 		Readiness: deploy.ReadinessConfig{Timeout: time.Second, Interval: time.Millisecond},
 	}.Execute(s.ctx, queue.Job{ID: "job_" + result.ActionID, Payload: payload})
 	return err
@@ -314,6 +340,7 @@ func (noVariables) ResolveAtVersions(context.Context, string, string, string, []
 type fakeActionHost struct {
 	mu        sync.Mutex
 	running   map[string]bool // deployment id; a missing key is no container
+	mounts    map[string]runtime.ObservedVolumeAttachment
 	stopErr   error
 	startErr  error
 	removeErr error
@@ -332,7 +359,7 @@ type fakeAttempt struct {
 }
 
 func newFakeActionHost() *fakeActionHost {
-	return &fakeActionHost{running: map[string]bool{}, attempts: map[string]*fakeAttempt{}, entered: make(chan struct{}, 16)}
+	return &fakeActionHost{running: map[string]bool{}, mounts: map[string]runtime.ObservedVolumeAttachment{}, attempts: map[string]*fakeAttempt{}, entered: make(chan struct{}, 16)}
 }
 
 func (h *fakeActionHost) set(deploymentID string, running bool) {
@@ -464,6 +491,26 @@ func (h *fakeActionHost) ManagedContainers(context.Context) ([]runtime.ManagedCo
 		})
 	}
 	return out, nil
+}
+
+func (h *fakeActionHost) ObserveVolumeAttachments(_ context.Context, deploymentID string) ([]runtime.ObservedVolumeAttachment, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []runtime.ObservedVolumeAttachment
+	for id, mount := range h.mounts {
+		running, exists := h.running[id]
+		if exists && (deploymentID == "" || deploymentID == id) {
+			mount.Stopped = !running
+			out = append(out, mount)
+		}
+	}
+	return out, nil
+}
+
+func (h *fakeActionHost) isRunning(deploymentID string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.running[deploymentID]
 }
 
 func (h *fakeActionHost) ContainerStoppedAt(context.Context, string) (time.Time, bool, error) {
@@ -778,4 +825,161 @@ func TestDeletingServiceWithVolumeFollowsTheConfirmedStop(t *testing.T) {
 	if err := remove("broken"); err != nil {
 		t.Fatalf("delete after removing the failed deploy: %v", err)
 	}
+}
+
+func TestWorkerStartKeepsTheVolumeOfARestartableDeployment(t *testing.T) {
+	t.Parallel()
+	s := newActionStack(t)
+	stopped, stoppedVolume := s.volumeDeployment("stopped", "stopped")
+	s.must(stopped, deploy.RuntimeActionStop)
+	// This container ended by itself, for example in a host reboot.
+	exited, exitedVolume := s.volumeDeployment("exited", "exited")
+	s.host.set(exited, false)
+	removed, removedVolume := s.volumeDeployment("removed", "removed")
+	s.must(removed, deploy.RuntimeActionStop)
+	if err := s.host.Remove(s.ctx, removed, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	s.startWorker()
+	s.expectLease("without a container", removedVolume, "ready:detached")
+	for id, volumeID := range map[string]string{stopped: stoppedVolume, exited: exitedVolume} {
+		s.expectLease("after the worker start", volumeID, "attached:active")
+		if _, err := s.attach(volumeID, "dep_second_writer"); !errors.Is(err, volume.ErrVolumeAttached) {
+			t.Fatalf("second writer on the volume of %s: %v, want ErrVolumeAttached", id, err)
+		}
+		if err := s.volumes.Delete(s.ctx, volumeID); !errors.Is(err, volume.ErrVolumeAttached) {
+			t.Fatalf("deleting the volume of %s: %v, want ErrVolumeAttached", id, err)
+		}
+		s.must(id, deploy.RuntimeActionRestart)
+		s.expectLease("after the restart", volumeID, "attached:active")
+	}
+	s.startWorker()
+	s.expectLease("after a worker start with a running container", stoppedVolume, "attached:active")
+}
+
+// Containers that nothing can start again stay on the host for days.
+func TestWorkerStartIgnoresStoppedContainersOfFinishedDeployments(t *testing.T) {
+	t.Parallel()
+	s := newActionStack(t)
+	mountOf := func(volumeID string) volume.Volume {
+		v, err := s.volumes.Get(s.ctx, volumeID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+
+	// The replaced container and the running one share a volume.
+	replaced, sharedVolume := s.volumeDeployment("shared", "shared_old")
+	s.host.set(replaced, false)
+	if err := s.volumes.DetachDeployment(s.ctx, replaced, ""); err != nil {
+		t.Fatal(err)
+	}
+	current := s.deployment("shared", "shared_new")
+	s.mount(current, mountOf(sharedVolume))
+
+	// The deploy that replaced this one never released its volume.
+	leftover, leftoverVolume := s.volumeDeployment("leftover", "leftover_old")
+	s.host.set(leftover, false)
+	s.deployment("leftover", "leftover_new")
+
+	// The remove was recorded, but a container is still there.
+	removed, removedVolume := s.volumeDeployment("removed", "removed")
+	s.must(removed, deploy.RuntimeActionStop)
+	s.must(removed, deploy.RuntimeActionRemove)
+	s.host.set(removed, false)
+	if _, err := s.attach(removedVolume, removed); err != nil {
+		t.Fatal(err)
+	}
+
+	// Nothing but the container is left of these two volumes.
+	deleted, deletedVolume := s.volumeDeployment("deleted", "deleted")
+	s.host.set(deleted, false)
+	s.exec(`UPDATE services SET deleted_at=CURRENT_TIMESTAMP WHERE id='svc_deleted'`)
+	gone, goneVolume := s.volumeDeployment("gone", "gone")
+	s.host.set(gone, false)
+	s.exec(`DELETE FROM volumes WHERE id=$1`, goneVolume)
+
+	s.startWorker()
+	if got := s.text(`SELECT deployment_id FROM volume_attachments WHERE volume_id=$1 AND status='active'`, sharedVolume); got != current {
+		t.Fatalf("the shared volume is held by %q, want the running %s", got, current)
+	}
+	s.expectLease("of a replaced deployment", leftoverVolume, "ready:detached")
+	s.expectLease("of a removed deployment", removedVolume, "ready:detached")
+	s.expectLease("of a deleted service", deletedVolume, "ready:detached")
+	if _, err := s.attach(leftoverVolume, "dep_leftover_new"); err != nil {
+		t.Fatalf("the replaced container blocks its volume: %v", err)
+	}
+}
+
+// Older workers released the volume of a stopped service when they started, and
+// a deploy that fails leaves the previous deployment without its volume.
+func TestRestartTakesAVolumeItNoLongerHolds(t *testing.T) {
+	t.Parallel()
+	s := newActionStack(t)
+	lose := func(name string) (deploymentID, volumeID string) {
+		t.Helper()
+		id, volumeID := s.volumeDeployment(name, name)
+		s.must(id, deploy.RuntimeActionStop)
+		if err := s.volumes.DetachDeployment(s.ctx, id, ""); err != nil {
+			t.Fatal(err)
+		}
+		return id, volumeID
+	}
+	refused := func(id string, code failurecodes.Code) {
+		t.Helper()
+		if err := s.run(id, deploy.RuntimeActionRestart); err == nil {
+			t.Fatalf("restart of %s succeeded, want %s", id, code)
+		}
+		got := s.text(`SELECT failure_code FROM deployment_runtime_actions WHERE deployment_id=$1 AND action='restart'`, id)
+		if got != string(code) {
+			t.Fatalf("restart of %s failed with %s, want %s", id, got, code)
+		}
+	}
+
+	free, freeVolume := lose("free")
+	s.must(free, deploy.RuntimeActionRestart)
+	s.expectLease("after the restart", freeVolume, "attached:active")
+
+	taken, takenVolume := lose("taken")
+	if _, err := s.attach(takenVolume, "dep_second_writer"); err != nil {
+		t.Fatal(err)
+	}
+	refused(taken, failurecodes.VolumeAttached)
+	s.expectState("after the refused restart", taken, "stopped/stopped")
+	if got := s.text(`SELECT deployment_id FROM volume_attachments WHERE volume_id=$1 AND status<>'detached'`, takenVolume); got != "dep_second_writer" {
+		t.Fatalf("the volume is held by %q, want dep_second_writer", got)
+	}
+
+	deleted, deletedVolume := lose("deleted")
+	if err := s.volumes.Delete(s.ctx, deletedVolume); err != nil {
+		t.Fatal(err)
+	}
+	refused(deleted, failurecodes.ResourceValidationFailed)
+	s.expectLease("after the refused restart", deletedVolume, "soft_deleted:detached")
+
+	for _, id := range []string{taken, deleted} {
+		if s.host.isRunning(id) {
+			t.Fatalf("the refused restart started %s", id)
+		}
+	}
+
+	// A container that already runs on a deleted volume is not stopped for a
+	// restart that cannot succeed.
+	s.host.set(deleted, true)
+	s.exec(`DELETE FROM deployment_runtime_actions WHERE deployment_id=$1`, deleted)
+	refused(deleted, failurecodes.ResourceValidationFailed)
+	if !s.host.isRunning(deleted) {
+		t.Fatal("the refused restart stopped a running container")
+	}
+
+	// The volume that an applied restore retired must not count as a current
+	// one again, or the next deploy mounts both.
+	retired, retiredVolume := lose("retired")
+	s.exec(`UPDATE volumes SET status='restore_retained' WHERE id=$1`, retiredVolume)
+	s.must(retired, deploy.RuntimeActionRestart)
+	s.expectLease("after restarting on a retired volume", retiredVolume, "restore_retained:active")
+	s.startWorker()
+	s.expectLease("after the worker start", retiredVolume, "restore_retained:active")
 }

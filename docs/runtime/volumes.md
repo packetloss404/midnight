@@ -22,13 +22,40 @@ attachment is `pending` or `active`, no other deployment can take the volume.
 | --- | --- |
 | Deploy | The new deployment takes the volume after the old container has stopped |
 | `stop` | Kept, because `restart` starts the same container with the same volume |
-| `restart` | Kept |
+| `restart` | Kept. If the deployment lost its attachment, it takes the volume again before anything is stopped or started |
 | `remove` | Released once every container of the deployment is removed |
 | Service delete | Released. A stopped service can be [deleted](../control-plane/service-deletion.md) without `remove` |
 | [Container cleanup](container-cleanup.md) | Released with the container, if a deploy left it behind |
+| Worker start | Compared with the containers on the host, see below |
 
 A failed action releases nothing. When a container could not be stopped or
 removed, it may still write to the volume.
 
 A stopped deployment keeps its volume, so the volume cannot be deleted on its
 own until that deployment is removed.
+
+### Worker start
+
+The worker corrects the attachments every time it starts:
+
+- A running container holds its volumes. If two deployments run with the same
+  volume, or a running container does not match the recorded volume, the worker
+  does not start.
+- A stopped container keeps the attachment it has while its deployment is still
+  active, because `restart` can start it again. It never prevents the worker
+  from starting.
+- Every other attachment is released. That covers containers that no longer
+  exist and stopped containers of replaced, removed or deleted deployments.
+
+### When a restart is refused
+
+A deployment can lose its attachment when a deploy that was to replace it fails.
+Older versions of the worker also released the volume of a stopped service every
+time they started. The volume can then be deleted or taken by another
+deployment.
+
+`restart` therefore checks every volume that the container mounts. It fails with
+`VOLUME_ATTACHED` when another deployment holds one, and with
+`RESOURCE_VALIDATION_FAILED` when one is deleted. The check runs first, so a
+refused restart leaves the containers as they were. Deploy the service again to
+start it with its current volumes.

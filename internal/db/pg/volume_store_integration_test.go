@@ -7,7 +7,9 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
+	"github.com/midnight/midnight/internal/db/pg"
 	"github.com/midnight/midnight/internal/volume"
 )
 
@@ -179,4 +181,55 @@ func TestPostgresVolumeDetachDeployment(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect("one instance", map[string]string{other: "other ready detached"})
+}
+
+// A deploy or restart that takes the volume while the delete runs must win or
+// lose as a whole.
+func TestPostgresVolumeDeleteWaitsForAnAttachmentInProgress(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
+	}
+	ctx := context.Background()
+	_, dsn := startPostgres(t, ctx)
+	pool := newPool(t, ctx, dsn)
+	runMigrations(t, ctx, pool)
+	project, service, environment := seedDeploymentScope(t, ctx, pool)
+	store := volume.NewPostgresStore(pool)
+	created, err := store.Create(ctx, volume.VolumeCreateInput{
+		ProjectID: project, ServiceID: service, EnvironmentID: environment, Name: "data", SizeBytes: 1024, MountPath: "/data",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	deleted := make(chan error, 1)
+	if err := pool.WithTx(ctx, func(tx *pg.Tx) error {
+		if _, err := store.GetInTx(ctx, tx, created.ID, true); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO volume_attachments
+			(id,volume_id,deployment_id,instance_id,project_id,service_id,environment_id,mount_path,status,sequence)
+			VALUES ('vat_race',$1,'dep_race','r0',$2,$3,$4,'/data','pending',0)`, created.ID, project, service, environment); err != nil {
+			return err
+		}
+		go func() { deleted <- store.Delete(ctx, created.ID) }()
+		// Commit only once the delete waits for this transaction.
+		for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			var waiting bool
+			if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted)`).Scan(&waiting); err != nil {
+				return err
+			}
+			if waiting {
+				return nil
+			}
+			if time.Now().After(deadline) {
+				return errors.New("the delete never waited for the attachment")
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-deleted; !errors.Is(err, volume.ErrVolumeAttached) {
+		t.Fatalf("delete during an attachment: %v, want ErrVolumeAttached", err)
+	}
 }

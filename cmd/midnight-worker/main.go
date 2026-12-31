@@ -29,7 +29,6 @@ import (
 	"github.com/midnight/midnight/internal/observability"
 	"github.com/midnight/midnight/internal/queue"
 	"github.com/midnight/midnight/internal/router"
-	"github.com/midnight/midnight/internal/runtime"
 	"github.com/midnight/midnight/internal/runtime/docker"
 	"github.com/midnight/midnight/internal/runtime/local"
 	"github.com/midnight/midnight/internal/scheduler"
@@ -722,28 +721,12 @@ func serveWorker(ctx context.Context, cfg workerConfig) error {
 	// and therefore fails closed only when a service actually declares a
 	// volume; stateless local-mode deploys remain available.
 	volumeManager := midnightvolume.NewManager(volumeStore, volumeDriver)
-	if observer, ok := baseExecutor.Runtime.(workerVolumeObserver); ok {
-		observed, err := observer.ObserveVolumeAttachments(ctx)
-		if err != nil {
-			return fmt.Errorf("observe Docker volume attachments: %w", err)
-		}
-		recovered := make([]midnightvolume.ObservedAttachment, 0, len(observed))
-		for _, item := range observed {
-			recovered = append(recovered, midnightvolume.ObservedAttachment{
-				VolumeID:      item.VolumeID,
-				DeploymentID:  item.DeploymentID,
-				InstanceID:    item.InstanceID,
-				ProjectID:     item.ProjectID,
-				ServiceID:     item.ServiceID,
-				EnvironmentID: item.EnvironmentID,
-				Source:        item.Source,
-				MountPath:     item.MountPath,
-				ReadOnly:      item.ReadOnly,
-			})
-		}
-		if err := volumeManager.ReconcileObserved(ctx, recovered); err != nil {
-			return fmt.Errorf("reconcile Docker volume attachments: %w", err)
-		}
+	volumeLeases := deploy.VolumeLeases{Volumes: volumeManager, Pool: pool}
+	if observer, ok := baseExecutor.Runtime.(deploy.VolumeObserver); ok {
+		volumeLeases.Runtime = observer
+	}
+	if err := volumeLeases.Reconcile(ctx); err != nil {
+		return err
 	}
 	baseExecutor.Volumes = volumeManager
 	// Runtime actions share the deploy queue but are a different durable job
@@ -759,7 +742,7 @@ func serveWorker(ctx context.Context, cfg workerConfig) error {
 		Runtime:       controlRuntime,
 		Instances:     baseExecutor.Instances,
 		Cron:          actionCron,
-		Volumes:       volumeStore,
+		Volumes:       volumeLeases,
 		Operations:    workerOperationUpdater{store: operationStore},
 		Cancels:       workerOperationUpdater{store: operationStore},
 		StopGrace:     defaultDeployDrainGrace,
@@ -1012,9 +995,9 @@ type workerVolumeRuntime interface {
 	VolumeRemove(context.Context, string, bool) error
 }
 
-type workerVolumeObserver interface {
-	ObserveVolumeAttachments(context.Context) ([]runtime.ObservedVolumeAttachment, error)
-}
+// The worker finds the observer by type assertion. A mismatch would silently
+// skip the volume checks at start and before a restart.
+var _ deploy.VolumeObserver = (*docker.Adapter)(nil)
 
 type workerVolumeClient struct {
 	runtime workerVolumeRuntime

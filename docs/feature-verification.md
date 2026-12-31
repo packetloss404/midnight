@@ -102,6 +102,11 @@ commit-bound evidence.
   a volume. Each includes a container that could not be stopped or removed.
   `TestStopOneOffAgainstDocker` stops a real cron container. None of this has
   been checked on an installed host.
+- **Volumes of stopped services.** The same PostgreSQL tests run the volume
+  check of a worker start and restarts of deployments that lost their volume.
+  `TestVolumeLeasesAcrossWorkerStartsLive` runs that check against a real Docker
+  engine: a running container next to a replaced one, a stopped active one, and
+  one that is gone. A worker restart has not been checked on an installed host.
 - **Container cleanup.** `TestFinishedContainersFollowsDurableState` checks
   against PostgreSQL which deployments, one-off runs and deleted resources
   qualify. `TestContainerCleanupLive` uses a real Docker engine, log collector
