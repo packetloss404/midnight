@@ -191,6 +191,24 @@ package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
   deployment had the same problem and deployed twice. Both now keep their first
   choice until the outcome is known. If the first request never arrived and
   another deployment became active since, they choose again.
+- A stop, restart or remove no longer stays open forever if the worker loses its
+  connection to the database, crashes on every attempt or cannot queue the
+  action, or if an operator cancels it while it is queued. Such an action blocked
+  every other action on the deployment and the deletion of its service. An
+  interrupted action now continues with the next attempt, and the worker closes
+  actions that nothing will finish. That also releases the ones from before the
+  upgrade.
+- An environment can no longer be deleted while something runs in it. Its
+  containers and cron schedules used to keep running, out of reach. Stop its
+  services first. Schedules that were left behind this way start nothing any
+  more. The audit log records allowed and refused deletes.
+- A NUL character in the output of a container no longer ends its log
+  collection. Everything after that line was missing, and the container was never
+  cleaned up. NUL characters and invalid UTF-8 are stored as `U+FFFD`.
+- `midnight restart` is refused if a restore replaced a volume of the deployment
+  and the deploy that was to follow failed. The service used to run on the old
+  volume, which is no longer backed up, and the next deploy dropped what it had
+  written there. Deploy the service again instead.
 - The CPU limit in the console accepts `.5`. If the old value was selected and
   typed over, it became 5 cores. The review of pending changes shows the CPU and
   memory limits.

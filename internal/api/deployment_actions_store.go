@@ -592,7 +592,7 @@ func (s *PostgresDeploymentActionStore) BeginRuntimeAction(ctx context.Context, 
 			out.State = "running"
 			return err
 		}
-		if state != "running" {
+		if state != "running" && state != "succeeded" {
 			return fmt.Errorf("%w: action is %s", ErrDeploymentActionConflict, state)
 		}
 		return nil

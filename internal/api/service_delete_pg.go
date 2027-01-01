@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -140,35 +141,56 @@ func deleteServiceInTx(
 }
 
 // refuseServiceDeleteWhileRunning is the guard that keeps the delete from
-// stranding infrastructure. A deployment is "live" when it is still moving
+// stranding infrastructure.
+func refuseServiceDeleteWhileRunning(ctx context.Context, tx *pg.Tx, serviceID string) error {
+	running, err := runningWorkTx(ctx, tx, deleteScopeService, serviceID)
+	if err != nil {
+		return fmt.Errorf("service delete: %w", err)
+	}
+	if running != "" {
+		return fmt.Errorf("%w: %s", ErrServiceDeleteRunning, running)
+	}
+	return nil
+}
+
+// deleteScope is the column that names what is to be deleted.
+type deleteScope string
+
+const (
+	deleteScopeService     deleteScope = "service_id"
+	deleteScopeEnvironment deleteScope = "environment_id"
+)
+
+// runningWorkTx describes what still runs in a service or an environment, or
+// returns an empty string. A deployment is "live" when it is still moving
 // (queued, building, deploying) or when it is the active deployment and not
 // confirmed stopped. The stopped intent alone is no confirmation: it is
 // recorded before the containers are stopped, and stays after a failed restart.
 // A deployment confirmed stopped is not live, and the row only survives as the
 // record of what ran last.
-func refuseServiceDeleteWhileRunning(ctx context.Context, tx *pg.Tx, serviceID string) error {
+func runningWorkTx(ctx context.Context, tx *pg.Tx, scope deleteScope, id string) (string, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT id, state, runtime_desired_state, runtime_observed_state
 		FROM deployments
-		WHERE service_id=$1
+		WHERE `+string(scope)+`=$1
 		  AND (
 		      state IN ('queued', 'building', 'deploying')
 		      OR (active AND (runtime_desired_state, runtime_observed_state) <> ('stopped', 'stopped'))
 		  )
 		ORDER BY id
 		LIMIT $2`,
-		serviceID,
+		id,
 		serviceDeleteLiveDeploymentSample,
 	)
 	if err != nil {
-		return fmt.Errorf("service delete live deployment lookup: %w", err)
+		return "", fmt.Errorf("live deployment lookup: %w", err)
 	}
 	defer rows.Close()
 	var blocking []string
 	for rows.Next() {
 		var id, state, desired, observed string
 		if err := rows.Scan(&id, &state, &desired, &observed); err != nil {
-			return fmt.Errorf("service delete live deployment scan: %w", err)
+			return "", fmt.Errorf("live deployment scan: %w", err)
 		}
 		if desired == "stopped" && observed != "stopped" {
 			desired = "stop not confirmed"
@@ -176,14 +198,10 @@ func refuseServiceDeleteWhileRunning(ctx context.Context, tx *pg.Tx, serviceID s
 		blocking = append(blocking, id+" ("+state+"/"+desired+")")
 	}
 	if err := rows.Err(); err != nil {
-		return fmt.Errorf("service delete live deployment read: %w", err)
+		return "", fmt.Errorf("live deployment read: %w", err)
 	}
 	if len(blocking) > 0 {
-		return fmt.Errorf(
-			"%w: stop or wait for %v before deleting this service",
-			ErrServiceDeleteRunning,
-			blocking,
-		)
+		return fmt.Sprintf("stop or wait for %v before deleting this %s", blocking, scope.noun()), nil
 	}
 
 	var pendingAction bool
@@ -192,44 +210,35 @@ func refuseServiceDeleteWhileRunning(ctx context.Context, tx *pg.Tx, serviceID s
 			SELECT 1
 			FROM deployment_runtime_actions a
 			JOIN deployments d ON d.id = a.deployment_id
-			WHERE d.service_id=$1
+			WHERE d.`+string(scope)+`=$1
 			  AND a.state IN ('queued', 'running')
 		)`,
-		serviceID,
+		id,
 	).Scan(&pendingAction); err != nil {
-		return fmt.Errorf("service delete runtime action lookup: %w", err)
+		return "", fmt.Errorf("runtime action lookup: %w", err)
 	}
 	if pendingAction {
-		return fmt.Errorf(
-			"%w: a runtime action is still queued or running for this service",
-			ErrServiceDeleteRunning,
-		)
+		return "a runtime action is still queued or running for this " + scope.noun(), nil
 	}
-	return nil
+	return "", nil
 }
 
-// refuseServiceDeleteWithBlockingDependents covers the records this delete
-// will not discard on the caller's behalf: storage that is still attached to
-// something, an open pull-request preview, and an unfinished source upload.
-// Each of them means another surface still believes it owns part of this
-// service.
-func refuseServiceDeleteWithBlockingDependents(
-	ctx context.Context,
-	tx *pg.Tx,
-	serviceID string,
-	now time.Time,
-) error {
-	// A stopped deployment keeps its volume lease for a restart. After the
-	// delete there is no restart, so the lease does not block once the container
-	// is confirmed stopped. That takes both rows: a promotion marks the replaced
-	// deployment stopped without looking at its container, and a failed deploy
-	// marks its instances removed even when their cleanup failed.
+func (s deleteScope) noun() string { return strings.TrimSuffix(string(s), "_id") }
+
+// attachedVolumesTx counts the volumes that a container may still write to.
+//
+// A stopped deployment keeps its volume lease for a restart. After the delete
+// there is no restart, so the lease does not block once the container is
+// confirmed stopped. That takes both rows: a promotion marks the replaced
+// deployment stopped without looking at its container, and a failed deploy
+// marks its instances removed even when their cleanup failed.
+func attachedVolumesTx(ctx context.Context, tx *pg.Tx, scope deleteScope, id string) (int, error) {
 	var attached int
 	if err := tx.QueryRow(ctx, `
 		SELECT COUNT(*)
 		FROM volume_attachments a
 		JOIN volumes v ON v.id = a.volume_id
-		WHERE v.service_id=$1
+		WHERE v.`+string(scope)+`=$1
 		  AND a.status IN ('pending', 'active')
 		  AND NOT EXISTS (
 		      SELECT 1
@@ -242,16 +251,32 @@ func refuseServiceDeleteWithBlockingDependents(
 		        AND i.desired_state IN ('stopped', 'removed')
 		        AND i.observed_state IN ('stopped', 'removed')
 		  )`,
-		serviceID,
+		id,
 	).Scan(&attached); err != nil {
-		return fmt.Errorf("service delete volume attachment lookup: %w", err)
+		return 0, fmt.Errorf("volume attachment lookup: %w", err)
+	}
+	return attached, nil
+}
+
+const attachedVolumesRefusal = "%w: %d volume(s) are attached to a container that is not confirmed stopped; stop the active deployment first, or remove the deployment whose container could not be stopped"
+
+// refuseServiceDeleteWithBlockingDependents covers the records this delete
+// will not discard on the caller's behalf: storage that is still attached to
+// something, an open pull-request preview, and an unfinished source upload.
+// Each of them means another surface still believes it owns part of this
+// service.
+func refuseServiceDeleteWithBlockingDependents(
+	ctx context.Context,
+	tx *pg.Tx,
+	serviceID string,
+	now time.Time,
+) error {
+	attached, err := attachedVolumesTx(ctx, tx, deleteScopeService, serviceID)
+	if err != nil {
+		return fmt.Errorf("service delete: %w", err)
 	}
 	if attached > 0 {
-		return fmt.Errorf(
-			"%w: %d volume(s) are attached to a container that is not confirmed stopped; stop the active deployment first, or remove the deployment whose container could not be stopped",
-			ErrServiceDeleteBlocked,
-			attached,
-		)
+		return fmt.Errorf(attachedVolumesRefusal, ErrServiceDeleteBlocked, attached)
 	}
 
 	var previews int

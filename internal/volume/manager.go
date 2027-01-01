@@ -291,8 +291,9 @@ func (m *Manager) ReconcileObserved(ctx context.Context, observed []ObservedAtta
 // mount before they are started again. Usually it still does. The lease can be
 // gone when a deploy that was to replace the deployment failed, or when an older
 // worker released it while the service was stopped. It is then taken again,
-// unless the volume is deleted or another deployment holds it. After an error
-// the deployment holds what it held before.
+// unless the volume is deleted or another deployment holds it. A volume that a
+// restore replaced is refused as well. After an error the deployment holds what
+// it held before.
 func (m *Manager) HoldForRestart(ctx context.Context, observed []ObservedAttachment) error {
 	if m == nil || m.Store == nil {
 		return errors.New("volume manager: store is required")
@@ -356,6 +357,14 @@ func (m *Manager) claimForRestart(ctx context.Context, item ObservedAttachment) 
 	}
 	if err != nil || vol.Status == StatusSoftDeleted || vol.Status == StatusDeleted {
 		return claim, !held, deletedVolumeError(item.VolumeID)
+	}
+	if vol.Status == StatusRestoreRetained {
+		// The next deploy mounts the replacement. What this deployment writes
+		// until then would be lost, and the old volume is no longer backed up.
+		return claim, !held, &LifecycleError{
+			FailureCode: failurecodes.ResourceValidationFailed,
+			Message:     fmt.Sprintf("a restore replaced volume %s, so this deployment cannot be restarted; deploy the service again to start it with the restored volume", item.VolumeID),
+		}
 	}
 	return claim, !held, nil
 }

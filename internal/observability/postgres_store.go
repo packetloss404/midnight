@@ -227,7 +227,7 @@ func (s *PostgresStore) sanitizeLog(record LogRecord) LogRecord {
 		Message: record.Message, Fields: record.Attributes,
 	})
 	entry = logrecords.RedactWith(s.Redactor, entry)
-	record.Message = truncateUTF8(entry.Message, MaxMessageBytes)
+	record.Message = boundText(entry.Message, MaxMessageBytes)
 	record.Attributes = boundAttributes(entry.Fields)
 	record.Level = strings.ToLower(strings.TrimSpace(record.Level))
 	if record.Level == "" {
@@ -507,7 +507,7 @@ func (s *PostgresStore) HeartbeatCollector(ctx context.Context, collectorID, kin
 		if s.Redactor != nil {
 			lastError = s.Redactor.RedactString(lastError)
 		}
-		lastError = truncateUTF8(lastError, 2048)
+		lastError = boundText(lastError, 2048)
 	}
 	_, err := s.Pool.Exec(ctx, `
 INSERT INTO observability_collectors (
@@ -984,14 +984,14 @@ func boundAttributes(in map[string]any) map[string]any {
 	for _, key := range keys {
 		switch value := in[key].(type) {
 		case string:
-			out[key] = truncateUTF8(value, 2048)
+			out[boundText(key, 2048)] = boundText(value, 2048)
 		case bool, float32, float64, int, int8, int16, int32, int64,
 			uint, uint8, uint16, uint32, uint64, nil:
-			out[key] = value
+			out[boundText(key, 2048)] = value
 		default:
 			encoded, err := json.Marshal(value)
 			if err == nil {
-				out[key] = truncateUTF8(string(encoded), 2048)
+				out[boundText(key, 2048)] = boundText(string(encoded), 2048)
 			}
 		}
 	}
@@ -1010,7 +1010,10 @@ func boundAttributes(in map[string]any) map[string]any {
 	return out
 }
 
-func truncateUTF8(value string, maxBytes int) string {
+// boundText makes a text storable: PostgreSQL accepts neither NUL characters
+// nor invalid UTF-8. It then cuts the text between two characters.
+func boundText(value string, maxBytes int) string {
+	value = strings.ToValidUTF8(strings.ReplaceAll(value, "\x00", "\uFFFD"), "\uFFFD")
 	if len(value) <= maxBytes {
 		return value
 	}

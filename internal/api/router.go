@@ -1276,6 +1276,7 @@ func buildRouterWithDataStackInventory(stack DataStack) (*http.ServeMux, http.Ha
 			stack.EnvironmentDuplicator,
 			stack.TenantMutations,
 			stack.TenantEnvironmentUpdates,
+			emitter,
 		)
 		productEnvironmentCollectionHandleFunc(
 			v1alphaPrefix+"/environments",

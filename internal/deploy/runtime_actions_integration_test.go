@@ -22,6 +22,7 @@ import (
 	"github.com/midnight/midnight/internal/db/pg"
 	"github.com/midnight/midnight/internal/deploy"
 	"github.com/midnight/midnight/internal/failurecodes"
+	"github.com/midnight/midnight/internal/observability"
 	"github.com/midnight/midnight/internal/queue"
 	"github.com/midnight/midnight/internal/runtime"
 	"github.com/midnight/midnight/internal/serviceconfig"
@@ -257,6 +258,10 @@ func (s *actionStack) run(deploymentID string, action deploy.RuntimeAction) erro
 
 // apply executes the job that the request queued.
 func (s *actionStack) apply(result api.DeploymentActionResult) error {
+	return s.applyIn(s.ctx, result)
+}
+
+func (s *actionStack) applyIn(ctx context.Context, result api.DeploymentActionResult) error {
 	payload := []byte(s.text(`SELECT payload::text FROM staged_work_outbox WHERE id=$1`, result.OutboxID))
 	job, err := deploy.DecodeDeploymentActionJob(payload)
 	if err != nil {
@@ -269,7 +274,7 @@ func (s *actionStack) apply(result api.DeploymentActionResult) error {
 		Store: s.actions, Runtime: s.host, Instances: deploy.NewInstanceStore(s.pool),
 		Cron: s.cron, Volumes: s.leases(), Operations: api.NewPostgresOperationStore(s.pool), StopGrace: time.Second,
 		Readiness: deploy.ReadinessConfig{Timeout: time.Second, Interval: time.Millisecond},
-	}.Execute(s.ctx, queue.Job{ID: "job_" + result.ActionID, Payload: payload})
+	}.Execute(ctx, queue.Job{ID: "job_" + result.ActionID, Payload: payload})
 	return err
 }
 
@@ -318,6 +323,14 @@ func (s *actionStack) expectState(when, deploymentID, want string) {
 	s.t.Helper()
 	if got := s.text(`SELECT runtime_desired_state||'/'||runtime_observed_state FROM deployments WHERE id=$1`, deploymentID); got != want {
 		s.t.Fatalf("%s: deployment %s is %s, want %s", when, deploymentID, got, want)
+	}
+}
+
+func (s *actionStack) expectAction(when string, result api.DeploymentActionResult, action, operation string) {
+	s.t.Helper()
+	got := s.text(`SELECT a.state||'/'||o.state FROM deployment_runtime_actions a JOIN operations o ON o.id=a.operation_id WHERE a.id=$1`, result.ActionID)
+	if want := action + "/" + operation; got != want {
+		s.t.Fatalf("%s: action and operation are %s, want %s", when, got, want)
 	}
 }
 
@@ -649,6 +662,140 @@ func TestAFailedRestartOfAStoppedDeploymentCanBeStopped(t *testing.T) {
 	}
 	if err := s.deleteService("web"); err != nil {
 		t.Fatalf("delete after a confirmed stop: %v", err)
+	}
+}
+
+// A worker that loses its lease stops in the middle of an action. Another
+// attempt, or another worker, has to be able to finish it.
+func TestAnInterruptedActionIsResumed(t *testing.T) {
+	t.Parallel()
+	s := newActionStack(t)
+	id := s.deployment("web", "web")
+	s.host.set(id, true)
+	result, err := s.commit(id, deploy.RuntimeActionStop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, loseLease := context.WithCancel(s.ctx)
+	s.host.stopping = loseLease
+	if err := s.applyIn(ctx, result); !errors.Is(err, deploy.ErrActionUnrecorded) {
+		t.Fatalf("interrupted stop = %v, want ErrActionUnrecorded", err)
+	}
+	s.expectAction("after the interruption", result, "running", "RUNNING")
+
+	s.host.stopping = nil
+	if err := s.apply(result); err != nil {
+		t.Fatalf("resumed stop: %v", err)
+	}
+	s.expectAction("after the next attempt", result, "succeeded", "SUCCEEDED")
+	s.expectState("after the next attempt", id, "stopped/stopped")
+
+	// The worker can also die after the action and before its operation.
+	s.exec(`UPDATE operations SET state='RUNNING' WHERE id=$1`, string(result.Operation.ID))
+	if err := s.apply(result); err != nil {
+		t.Fatalf("repeat a finished action: %v", err)
+	}
+	s.expectAction("after repeating it", result, "succeeded", "SUCCEEDED")
+}
+
+// While an action is queued or running, nothing else can act on its deployment
+// and its service cannot be deleted. So it must not stay open without work.
+func TestAnActionWithoutWorkIsClosed(t *testing.T) {
+	t.Parallel()
+	s := newActionStack(t)
+	jobs := queue.NewPostgresStore(s.pool)
+	outbox := api.NewPostgresStagedWorkOutbox(s.pool)
+	settle := func(want int) {
+		t.Helper()
+		if got, err := s.actions.SettleRuntimeActions(s.ctx); err != nil || got != want {
+			t.Fatalf("settled %d actions, %v, want %d", got, err, want)
+		}
+	}
+	request := func(name string) api.DeploymentActionResult {
+		t.Helper()
+		id := s.deployment(name, name)
+		s.host.set(id, true)
+		result, err := s.commit(id, deploy.RuntimeActionStop)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	// lease queues the job of the action and starts an attempt.
+	lease := func(result api.DeploymentActionResult) queue.Job {
+		t.Helper()
+		s.exec(`UPDATE staged_work_outbox SET available_at=now()-interval '1 minute' WHERE id=$1`, result.OutboxID)
+		if _, err := outbox.DispatchStagedWork(s.ctx, 32); err != nil {
+			t.Fatal(err)
+		}
+		settle(0)
+		s.exec(`UPDATE jobs SET available_at=now()-interval '1 minute' WHERE parent_operation_id=$1`, string(result.Operation.ID))
+		job, err := jobs.Lease(s.ctx, queue.LeaseRequest{Queue: queue.Deploy, WorkerID: "test", LeaseTime: time.Minute})
+		if err != nil || job.ParentOperationID != string(result.Operation.ID) {
+			t.Fatalf("leased %+v, %v", job, err)
+		}
+		settle(0)
+		return job
+	}
+
+	for _, test := range []struct {
+		name              string
+		lose              func(api.DeploymentActionResult)
+		action, operation string
+	}{
+		{"queueing given up", func(result api.DeploymentActionResult) {
+			s.exec(`UPDATE staged_work_outbox SET state='failed' WHERE id=$1`, result.OutboxID)
+			s.exec(`UPDATE operations SET state='FAILED',code='DEPLOY_JOB_ENQUEUE_FAILED',reason='no queue' WHERE id=$1`, string(result.Operation.ID))
+		}, "failed", "FAILED"},
+		{"canceled while queued", func(result api.DeploymentActionResult) {
+			s.exec(`UPDATE staged_work_outbox SET available_at=now()-interval '1 minute' WHERE id=$1`, result.OutboxID)
+			if _, err := outbox.DispatchStagedWork(s.ctx, 32); err != nil {
+				t.Fatal(err)
+			}
+			if canceled, err := jobs.CancelQueued(s.ctx, queue.CancelQueuedRequest{
+				Queue: queue.Deploy, ParentOperationID: string(result.Operation.ID),
+			}); err != nil || !canceled.Canceled {
+				t.Fatalf("cancel = %+v, %v", canceled, err)
+			}
+			if _, err := api.NewPostgresOperationStore(s.pool).Transition(s.ctx, result.Operation.ID, orailtypes.OperationCanceled); err != nil {
+				t.Fatal(err)
+			}
+		}, "canceled", "CANCELED"},
+		{"every attempt was lost", func(result api.DeploymentActionResult) {
+			job := lease(result)
+			s.exec(`UPDATE deployment_runtime_actions SET state='running' WHERE id=$1`, result.ActionID)
+			s.exec(`UPDATE operations SET state='RUNNING' WHERE id=$1`, string(result.Operation.ID))
+			s.exec(`UPDATE jobs SET lease_expires_at=now()-interval '1 minute' WHERE id=$1`, job.ID)
+			if _, err := jobs.Reclaim(s.ctx, time.Now().UTC()); err != nil {
+				t.Fatal(err)
+			}
+			settle(0) // it is queued again
+			s.exec(`UPDATE jobs SET state='leased',lease_owner='test',attempt=max_attempts,lease_expires_at=now()-interval '1 minute' WHERE id=$1`, job.ID)
+			if _, err := jobs.Reclaim(s.ctx, time.Now().UTC()); err != nil {
+				t.Fatal(err)
+			}
+		}, "failed", "FAILED"},
+		{"only the operation is open", func(result api.DeploymentActionResult) {
+			job := lease(result)
+			s.exec(`UPDATE operations SET state='RUNNING' WHERE id=$1`, string(result.Operation.ID))
+			s.exec(`UPDATE deployment_runtime_actions SET state='succeeded' WHERE id=$1`, result.ActionID)
+			if err := jobs.Fail(s.ctx, job.ID, job.LeaseID, "INTERNAL_ERROR"); err != nil {
+				t.Fatal(err)
+			}
+		}, "succeeded", "SUCCEEDED"},
+	} {
+		result := request(strings.ReplaceAll(test.name, " ", "-"))
+		settle(0) // it waits to be queued
+		test.lose(result)
+		settle(1)
+		s.expectAction(test.name, result, test.action, test.operation)
+		settle(0)
+		if test.action != "succeeded" {
+			if got := s.text(`SELECT failure_code||failure_message FROM deployment_runtime_actions WHERE id=$1`, result.ActionID); got == "" {
+				t.Fatalf("%s: the action has no reason", test.name)
+			}
+			s.must(result.Deployment.ID, deploy.RuntimeActionStop)
+		}
 	}
 }
 
@@ -1163,12 +1310,129 @@ func TestRestartTakesAVolumeItNoLongerHolds(t *testing.T) {
 		t.Fatal("the refused restart stopped a running container")
 	}
 
-	// The volume that an applied restore retired must not count as a current
-	// one again, or the next deploy mounts both.
-	retired, retiredVolume := lose("retired")
-	s.exec(`UPDATE volumes SET status='restore_retained' WHERE id=$1`, retiredVolume)
-	s.must(retired, deploy.RuntimeActionRestart)
-	s.expectLease("after restarting on a retired volume", retiredVolume, "restore_retained:active")
-	s.startWorker()
-	s.expectLease("after the worker start", retiredVolume, "restore_retained:active")
+	// A restore replaced the volume, and the deploy that was to follow failed.
+	// The next deploy mounts the replacement, so what the service writes to the
+	// old volume until then would be lost. It is not backed up either.
+	for _, held := range []bool{false, true} {
+		name := fmt.Sprintf("replaced-%t", held)
+		replaced, replacedVolume := s.volumeDeployment(name, name)
+		want := "restore_retained:active"
+		s.must(replaced, deploy.RuntimeActionStop)
+		if !held {
+			want = "restore_retained:detached"
+			if err := s.volumes.DetachDeployment(s.ctx, replaced, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s.exec(`UPDATE volumes SET status='restore_retained' WHERE id=$1`, replacedVolume)
+		refused(replaced, failurecodes.ResourceValidationFailed)
+		s.expectLease("after the refused restart", replacedVolume, want)
+		if s.host.isRunning(replaced) {
+			t.Fatal("the refused restart started the service on the replaced volume")
+		}
+		// Such a volume must not count as a current one again.
+		s.startWorker()
+		s.expectLease("after the worker start", replacedVolume, want)
+	}
+}
+
+// Nothing stops the containers and schedules of a deleted environment, so they
+// have to be stopped before it is deleted.
+func TestAnEnvironmentThatStillRunsCannotBeDeleted(t *testing.T) {
+	t.Parallel()
+	s := newActionStack(t)
+	resources := api.NewPostgresResourceStore(s.pool)
+	remove := func() error {
+		t.Helper()
+		environment, err := resources.GetEnvironment(s.ctx, actionEnvironment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := resources.DeleteEnvironmentCAS(s.ctx, environment.ID, environment.ResourceVersion+1); !errors.Is(err, api.ErrResourcePreconditionFailed) {
+			t.Fatalf("delete of another version = %v, want ErrResourcePreconditionFailed", err)
+		}
+		return resources.DeleteEnvironmentCAS(s.ctx, environment.ID, environment.ResourceVersion)
+	}
+	refused := func(when, reason string) {
+		t.Helper()
+		for _, err := range []error{remove(), resources.DeleteEnvironment(s.ctx, actionEnvironment)} {
+			if !errors.Is(err, api.ErrResourceConflict) || !strings.Contains(err.Error(), reason) {
+				t.Fatalf("delete %s = %v, want a conflict that names %q", when, err, reason)
+			}
+		}
+	}
+
+	web, volumeID := s.volumeDeployment("web", "web")
+	cron := s.cronDeployment("job", "job")
+	refused("while both run", web)
+	s.must(web, deploy.RuntimeActionStop)
+	refused("while the schedule runs", cron)
+	stop, err := s.commit(cron, deploy.RuntimeActionStop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.exec(`UPDATE deployments SET runtime_desired_state='stopped',runtime_observed_state='stopped' WHERE id=$1`, cron)
+	refused("while an action is queued", "runtime action")
+	s.exec(`UPDATE deployments SET runtime_desired_state='running',runtime_observed_state='running' WHERE id=$1`, cron)
+	if err := s.apply(stop); err != nil {
+		t.Fatal(err)
+	}
+	s.exec(`UPDATE deployment_instances SET observed_state='running' WHERE deployment_id=$1`, web)
+	refused("while a container may write to a volume", "volume")
+	s.exec(`UPDATE deployment_instances SET observed_state='stopped' WHERE deployment_id=$1`, web)
+	if err := remove(); err != nil {
+		t.Fatalf("delete after everything stopped: %v", err)
+	}
+	if _, err := resources.GetEnvironment(s.ctx, actionEnvironment); !errors.Is(err, api.ErrResourceNotFound) {
+		t.Fatalf("read the deleted environment = %v, want ErrResourceNotFound", err)
+	}
+	s.expectLease("after the delete", volumeID, "attached:active")
+}
+
+// Before that was checked, an environment could be deleted with its schedules.
+func TestCronScheduleOfADeletedEnvironmentStartsNothing(t *testing.T) {
+	t.Parallel()
+	s := newActionStack(t)
+	s.cronDeployment("job", "job")
+	s.advance(cronPeriod)
+	s.runDue()
+	if got := s.host.attemptsStarted(); got != 1 {
+		t.Fatalf("started %d runs before the delete, want 1", got)
+	}
+	s.exec(`UPDATE environments SET deleted_at=now() WHERE id=$1`, actionEnvironment)
+	s.advance(cronPeriod)
+	s.runDue()
+	if got := s.host.attemptsStarted(); got != 1 {
+		t.Fatalf("started %d runs, want none after the delete", got)
+	}
+}
+
+// One such line used to end the log collection of its container for good.
+func TestLogsThatPostgresCannotStoreAsTheyAre(t *testing.T) {
+	t.Parallel()
+	s := newActionStack(t)
+	id := s.deployment("web", "web")
+	result, err := observability.NewPostgresStore(s.pool).IngestLog(s.ctx, observability.LogRecord{
+		ObservedAt: time.Now(), Surface: "runtime", Stream: "stdout", Component: "app.runtime",
+		Scope: observability.Scope{
+			ProjectID: actionProject, EnvironmentID: actionEnvironment, ServiceID: "svc_web", DeploymentID: id,
+		},
+		Message: "a\x00b \xff\xfe c", Attributes: map[string]any{"key\x00": "d\x00e\xff", "list": []string{"f\x00"}},
+		SourceKey: "docker:web", SourceSequence: "1",
+	})
+	if err != nil || !result.Stored {
+		t.Fatalf("ingest = %+v, %v", result, err)
+	}
+	if got, want := s.text(`SELECT message FROM observability_log_records WHERE source_key='docker:web'`), "a\uFFFDb \uFFFD c"; got != want {
+		t.Fatalf("message = %q, want %q", got, want)
+	}
+
+	// The reason of a failed action is cut to a number of bytes.
+	stop, err := s.commit(id, deploy.RuntimeActionStop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.actions.FailRuntimeAction(s.ctx, stop.ActionID, failurecodes.InternalError, "\x00"+strings.Repeat("é", 400)); err != nil {
+		t.Fatalf("record a long reason: %v", err)
+	}
 }

@@ -112,6 +112,11 @@ type RuntimeActionVolumes interface {
 	HoldForRestart(ctx context.Context, deploymentID string) error
 }
 
+// ErrActionUnrecorded means that an attempt ended without a recorded result,
+// for example because the worker lost its lease. The action is still running, and
+// its job must stay open so that another attempt can finish it.
+var ErrActionUnrecorded = errors.New("the result of the runtime action is not recorded")
+
 type ActionExecutor struct {
 	Store     RuntimeActionStore
 	Runtime   RuntimeActionRuntime
@@ -176,6 +181,10 @@ func (e ActionExecutor) Execute(ctx context.Context, job queue.Job) (ExecutionOu
 	if record.DeploymentID != payload.DeploymentID || record.Action != payload.Action {
 		return e.fail(ctx, out, payload.ActionID, failurecodes.ResourceValidationFailed,
 			errors.New("deployment action job does not match durable action"))
+	}
+	if record.State == "succeeded" {
+		// An earlier attempt finished the action, but not its operation.
+		return e.succeed(ctx, out)
 	}
 
 	// The only cancellation safe point is after the lease is held and the
@@ -348,8 +357,15 @@ func (e ActionExecutor) Execute(ctx context.Context, job queue.Job) (ExecutionOu
 		}
 	}
 
-	if _, err := e.Operations.Transition(ctx, orailtypes.ID(payload.OperationID), orailtypes.OperationSucceeded); err != nil {
-		return e.fail(ctx, out, record.ID, failurecodes.OperationInvalidTransition, err)
+	return e.succeed(ctx, out)
+}
+
+// succeed records the success of a completed action on its operation. If that
+// fails, the action keeps its result and the operation is settled from it.
+func (e ActionExecutor) succeed(ctx context.Context, out ExecutionOutcome) (ExecutionOutcome, error) {
+	if _, err := e.Operations.Transition(ctx, orailtypes.ID(out.OperationID), orailtypes.OperationSucceeded); err != nil {
+		out.FailureCode, out.FailureReason = failurecodes.OperationInvalidTransition, err.Error()
+		return out, err
 	}
 	out.Succeeded = true
 	return out, nil
@@ -401,7 +417,10 @@ func (e ActionExecutor) stopGrace() time.Duration {
 
 func (e ActionExecutor) fail(ctx context.Context, out ExecutionOutcome, actionID string, code failurecodes.Code, cause error) (ExecutionOutcome, error) {
 	out.FailureCode, out.FailureReason = code, cause.Error()
-	_ = e.Store.FailRuntimeAction(ctx, actionID, code, cause.Error())
+	if err := e.Store.FailRuntimeAction(ctx, actionID, code, cause.Error()); err != nil {
+		// The operation stays open as well, or the next attempt cannot run.
+		return out, errors.Join(cause, fmt.Errorf("%w: %w", ErrActionUnrecorded, err))
+	}
 	_, _ = e.Operations.Fail(ctx, orailtypes.ID(out.OperationID), orailtypes.FailureCode(code), cause.Error())
 	return out, cause
 }

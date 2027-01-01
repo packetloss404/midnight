@@ -46,6 +46,12 @@ enough. It becomes `stopped` before the containers are stopped, and it stays
 `stopped` after a restart that failed, when a container may be up. Request the
 stop again, or `remove` the deployment.
 
+An action does not stay `queued` or `running` when nothing is left to finish it,
+for example because its operation was canceled before a worker took it. The
+worker looks for such actions when it starts and every 30 seconds by default,
+and closes them. If the worker loses contact with the database in the middle of
+an action, the action continues with the next attempt.
+
 This is why "stop, then delete" terminates: `active` can only ever transition to
 `superseded`, so waiting for the deployment to leave `active` would make a
 successfully deployed service undeletable forever.
@@ -75,6 +81,20 @@ deploy marks its instances removed even when it could not remove them.
 So the delete stays blocked while a replaced container still runs. `remove` on
 the deployment that holds the volume removes its container and releases the
 volume. If `remove` fails too, nothing is released.
+
+## Deleting an environment
+
+`DELETE /environments/{id}` needs an operator credential and follows the same
+rule. It is refused with `RESOURCE_CONFLICT` (409) while a deployment, a cron
+schedule or an action still runs in the environment, or while a volume is
+attached to a container that is not confirmed stopped. Stop the services in the
+environment first. The response names up to five deployments that still run.
+Allowed and refused deletes are written to the audit chain as
+`environment.delete`.
+
+Earlier versions deleted the environment without looking. If that left cron
+schedules behind, they start nothing any more. Containers that still run have to
+be stopped on the Docker host; the worker log names them.
 
 ## What the delete removes
 

@@ -743,8 +743,9 @@ func serveWorker(ctx context.Context, cfg workerConfig) error {
 	if !ok {
 		return errors.New("worker runtime does not implement durable runtime actions")
 	}
+	actionStore := api.NewPostgresDeploymentActionStore(pool)
 	actionExecutor := deploy.ActionExecutor{
-		Store:         api.NewPostgresDeploymentActionStore(pool),
+		Store:         actionStore,
 		Runtime:       controlRuntime,
 		Instances:     baseExecutor.Instances,
 		Cron:          actionCron,
@@ -884,6 +885,16 @@ func serveWorker(ctx context.Context, cfg workerConfig) error {
 	if _, err := store.Reclaim(ctx, time.Now().UTC()); err != nil {
 		return err
 	}
+	settleActions := func() {
+		settled, err := actionStore.SettleRuntimeActions(ctx)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "runtime action settlement failed: %v\n", err)
+		}
+		if settled > 0 {
+			fmt.Printf("closed %d runtime action(s) that had no work left\n", settled)
+		}
+	}
+	settleActions()
 	reclaimTicker := time.NewTicker(cfg.ReclaimInterval)
 	defer reclaimTicker.Stop()
 	pollTicker := time.NewTicker(cfg.PollInterval)
@@ -920,6 +931,7 @@ func serveWorker(ctx context.Context, cfg workerConfig) error {
 			if _, err := store.Reclaim(ctx, now.UTC()); err != nil {
 				return err
 			}
+			settleActions()
 		case now := <-pollTicker.C:
 			if _, err := pumpDeployJobs(ctx, deployPool, store, cfg.WorkerID, cfg.LeaseTTL, now.UTC(), executor, deploymentStore, reportDeployJobError); err != nil {
 				fmt.Fprintf(os.Stderr, "deploy job leasing failed: %v\n", err)
@@ -1544,6 +1556,11 @@ func processLeasedDeployJobSerialized(ctx context.Context, store queue.Store, jo
 	// never re-promote or silently ignore a successful CAS.
 	if err != nil && !promoted {
 		reconcileCanonicalDeployment(ctx, deploymentStore, outcome)
+	}
+	if errors.Is(err, deploy.ErrActionUnrecorded) {
+		// Once the lease has expired, the job is queued again and another attempt
+		// finishes the action.
+		return outcome, errors.Join(err, heartbeatErr)
 	}
 	if err != nil {
 		reason := string(outcome.FailureCode)

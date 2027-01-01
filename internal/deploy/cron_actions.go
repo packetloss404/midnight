@@ -25,7 +25,8 @@ type CronRunStopper interface {
 type cronGate int
 
 const (
-	// cronGateClosed: the deployment is stopped, removed or superseded.
+	// cronGateClosed: the deployment is stopped, removed or superseded, or its
+	// service, environment or project is deleted.
 	cronGateClosed cronGate = iota
 	// cronGateHeld: a stop, restart or remove is being applied. Its outcome is
 	// still open, so nothing may start and nothing may be given up.
@@ -53,14 +54,19 @@ func lockCronGate(ctx context.Context, tx *pg.Tx, deploymentID string) (cronGate
 	// was being waited for.
 	var running, acting bool
 	err := tx.QueryRow(ctx, `
-		SELECT d.active AND d.runtime_desired_state='running',
+		SELECT d.active AND d.runtime_desired_state='running'
+		       AND svc.deleted_at IS NULL AND e.deleted_at IS NULL AND p.deleted_at IS NULL,
 		       EXISTS (
 		           SELECT 1 FROM deployment_runtime_actions a
 		             JOIN deployments t ON t.id=a.deployment_id
 		            WHERE a.state='running'
 		              AND t.service_id=d.service_id AND t.environment_id=d.environment_id
 		              AND (t.id=d.id OR t.active))
-		  FROM deployments d WHERE d.id=$1`, deploymentID).Scan(&running, &acting)
+		  FROM deployments d
+		  JOIN services svc ON svc.id=d.service_id
+		  JOIN environments e ON e.id=d.environment_id
+		  JOIN projects p ON p.id=d.project_id
+		 WHERE d.id=$1`, deploymentID).Scan(&running, &acting)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return cronGateClosed, nil

@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/midnight/midnight/internal/audit"
 	"github.com/midnight/midnight/internal/failurecodes"
 	"github.com/midnight/midnight/internal/identity"
 	"github.com/midnight/midnight/pkg/orailtypes"
@@ -218,5 +221,49 @@ func setTestIfMatchFromExpectedVersion(t *testing.T, request *http.Request, body
 	}
 	if json.Unmarshal([]byte(body), &payload) == nil && payload.ExpectedVersion != nil && *payload.ExpectedVersion >= 0 {
 		request.Header.Set("If-Match", strongVersionETag(*payload.ExpectedVersion))
+	}
+}
+
+func TestEnvironmentDeleteIsAudited(t *testing.T) {
+	store := NewMemoryEnvironmentStore(nil)
+	chain := audit.NewMemoryChain()
+	handler := environmentsHandlerWithTenantMutations(store, nil, nil, nil, newAuditEmitter(chain, nil))
+	remove := func(id orailtypes.ID, want int) {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodDelete, v1alphaPrefix+"/environments/"+string(id), nil)
+		request.Header.Set("If-Match", `"1"`)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != want {
+			t.Fatalf("DELETE %s = %d body=%s", id, response.Code, response.Body.String())
+		}
+	}
+	for _, environment := range []Environment{
+		{ID: "env_audit", ProjectID: "prj_a", Slug: "dev", Name: "Dev", Tier: "development"},
+		{ID: "env_protected", ProjectID: "prj_a", Slug: "production", Name: "Production", Tier: "production", IsProtected: true},
+	} {
+		if _, err := store.CreateEnvironment(context.Background(), environment); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remove("env_audit", http.StatusNoContent)
+	remove("env_protected", http.StatusConflict)
+	remove("env_missing", http.StatusNotFound)
+
+	rows, err := chain.Read(context.Background(), audit.Query{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, row := range rows {
+		got = append(got, fmt.Sprintf("%s %s %s %s %v", row.Action, row.ProjectID, row.ResourceID, row.PolicyDecision, row.Before["slug"]))
+	}
+	slices.Sort(got)
+	want := []string{
+		"environment.delete prj_a env_audit allowed dev",
+		"environment.delete prj_a env_protected denied production",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("audit rows = %q, want %q", got, want)
 	}
 }

@@ -564,61 +564,64 @@ func (s *PostgresResourceStore) UpdateEnvironmentMetadataInTx(
 	return env, nil
 }
 
-// DeleteEnvironment soft-deletes an unprotected environment. Foreign keys keep
-// all historical deployment evidence intact while future scope resolution no
-// longer accepts the deleted environment.
+// DeleteEnvironment soft-deletes an unprotected environment in which nothing
+// runs any more. Foreign keys keep all historical deployment evidence intact
+// while future scope resolution no longer accepts the deleted environment.
 func (s *PostgresResourceStore) DeleteEnvironment(ctx context.Context, id orailtypes.ID) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	tag, err := s.Pool.Exec(ctx, `UPDATE environments SET deleted_at=$1, updated_at=$1, resource_version=resource_version+1 WHERE id=$2 AND deleted_at IS NULL AND is_protected=FALSE`, s.now(), string(id))
-	if err != nil {
-		return fmt.Errorf("environment delete: %w", err)
-	}
-	if tag.RowsAffected() == 0 {
-		env, getErr := s.GetEnvironment(ctx, id)
-		if errors.Is(getErr, ErrResourceNotFound) {
-			return ErrResourceNotFound
-		}
-		if getErr != nil {
-			return getErr
-		}
-		if env.IsProtected {
-			return fmt.Errorf("%w: protected environment cannot be deleted", ErrResourceConflict)
-		}
-		return ErrResourceNotFound
-	}
-	return nil
+	return s.deleteEnvironment(ctx, id, nil)
 }
 
 func (s *PostgresResourceStore) DeleteEnvironmentCAS(ctx context.Context, id orailtypes.ID, expectedVersion int64) error {
+	return s.deleteEnvironment(ctx, id, &expectedVersion)
+}
+
+func (s *PostgresResourceStore) deleteEnvironment(ctx context.Context, id orailtypes.ID, expectedVersion *int64) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if expectedVersion < 1 {
-		return ErrResourcePreconditionFailed
-	}
-	tag, err := s.Pool.Exec(ctx, `UPDATE environments SET deleted_at=$1,updated_at=$1,resource_version=resource_version+1 WHERE id=$2 AND deleted_at IS NULL AND is_protected=FALSE AND resource_version=$3`, s.now(), string(id), expectedVersion)
-	if err != nil {
-		return fmt.Errorf("environment conditional delete: %w", err)
-	}
-	if tag.RowsAffected() == 1 {
+	return s.Pool.WithTx(ctx, func(tx *pg.Tx) error {
+		// The lock waits for deployments that are being created here, and the
+		// checks below then see them.
+		var protected bool
+		var version int64
+		err := tx.QueryRow(ctx, `
+			SELECT is_protected, resource_version FROM environments
+			 WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, string(id),
+		).Scan(&protected, &version)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrResourceNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("environment delete lookup: %w", err)
+		}
+		if expectedVersion != nil && *expectedVersion != version {
+			return ErrResourcePreconditionFailed
+		}
+		if protected {
+			return fmt.Errorf("%w: protected environment cannot be deleted", ErrResourceConflict)
+		}
+		running, err := runningWorkTx(ctx, tx, deleteScopeEnvironment, string(id))
+		if err != nil {
+			return fmt.Errorf("environment delete: %w", err)
+		}
+		if running != "" {
+			return fmt.Errorf("%w: %s", ErrResourceConflict, running)
+		}
+		attached, err := attachedVolumesTx(ctx, tx, deleteScopeEnvironment, string(id))
+		if err != nil {
+			return fmt.Errorf("environment delete: %w", err)
+		}
+		if attached > 0 {
+			return fmt.Errorf(attachedVolumesRefusal, ErrResourceConflict, attached)
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE environments
+			   SET deleted_at=$1, updated_at=$1, resource_version=resource_version+1
+			 WHERE id=$2`, s.now(), string(id)); err != nil {
+			return fmt.Errorf("environment delete: %w", err)
+		}
 		return nil
-	}
-	env, getErr := s.GetEnvironment(ctx, id)
-	if errors.Is(getErr, ErrResourceNotFound) {
-		return ErrResourceNotFound
-	}
-	if getErr != nil {
-		return getErr
-	}
-	if env.ResourceVersion != expectedVersion {
-		return ErrResourcePreconditionFailed
-	}
-	if env.IsProtected {
-		return fmt.Errorf("%w: protected environment cannot be deleted", ErrResourceConflict)
-	}
-	return ErrResourcePreconditionFailed
+	})
 }
 
 func validEnvironmentTier(tier string) bool {

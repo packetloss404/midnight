@@ -57,7 +57,8 @@ the schedule continues. Request the action again once the Docker host responds.
 ## What decides whether a run may start
 
 A run starts only when its deployment is active, its `runtime_desired_state` is
-`running`, and no action is being applied to the service. The worker checks
+`running`, no action is being applied to the service, and neither the service,
+its environment nor its project is deleted. The worker checks
 this in the same transaction that creates or claims the run.
 `cron_schedule_cursors.enabled` only marks the newest schedule of a service.
 

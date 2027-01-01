@@ -102,7 +102,8 @@ changes in between, the command fails, deletes nothing and does not retry. Check
 the resource, then run the command again.
 
 `midnight environment delete` needs an operator credential. The server refuses
-it with `403` for a signed-in user.
+it with `403` for a signed-in user, and with `409` while something still runs in
+the environment.
 
 A service that is still running is refused with
 `SERVICE_DELETE_RUNNING`: stop its deployment with `midnight stop`, then repeat

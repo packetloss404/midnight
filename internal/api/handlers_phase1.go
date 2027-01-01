@@ -290,7 +290,7 @@ func environmentsHandler(store EnvironmentStore, duplicators ...EnvironmentDupli
 	if len(duplicators) > 0 {
 		duplicator = duplicators[0]
 	}
-	return environmentsHandlerWithTenantMutations(store, duplicator, nil, nil)
+	return environmentsHandlerWithTenantMutations(store, duplicator, nil, nil, nil)
 }
 
 // environmentsHandlerWithTenantMutations preserves the operator lifecycle
@@ -302,6 +302,7 @@ func environmentsHandlerWithTenantMutations(
 	duplicator EnvironmentDuplicator,
 	createCoordinator TenantMutationCoordinator,
 	updateCoordinator TenantEnvironmentUpdateCoordinator,
+	emitter *auditEmitter,
 ) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		path := strings.TrimPrefix(r.URL.Path, v1alphaPrefix)
@@ -367,7 +368,19 @@ func environmentsHandlerWithTenantMutations(
 				writeRequestError(w, r, http.StatusServiceUnavailable, failurecodes.InternalError, "conditional environment deletion is unavailable", nil)
 				return
 			}
+			// For the audit row. If this fails, the delete reports why.
+			environment, _ := store.GetEnvironment(r.Context(), orailtypes.ID(id))
+			row := audit.Row{
+				ResourceKind: "environment", ResourceID: id, EnvironmentID: id,
+				ProjectID: string(environment.ProjectID),
+				Action:    "environment.delete", PolicyDecision: "allowed",
+				Before: map[string]any{"slug": environment.Slug, "resource_version": expectedVersion},
+			}
 			if err := conditional.DeleteEnvironmentCAS(r.Context(), orailtypes.ID(id), expectedVersion); err != nil {
+				if errors.Is(err, ErrResourceConflict) {
+					row.PolicyDecision, row.ReasonCode = "denied", string(failurecodes.ResourceConflict)
+					emitter.emit(r.Context(), row)
+				}
 				if errors.Is(err, ErrResourcePreconditionFailed) {
 					writeIfMatchFailed(w, r, "environment version changed", map[string]any{"expected_version": expectedVersion})
 					return
@@ -375,6 +388,7 @@ func environmentsHandlerWithTenantMutations(
 				writeEnvironmentStoreError(w, r, err, id)
 				return
 			}
+			emitter.emit(r.Context(), row)
 			w.WriteHeader(http.StatusNoContent)
 			return
 		default:

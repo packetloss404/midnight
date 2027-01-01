@@ -60,8 +60,14 @@ runs first, so a refused restart leaves the containers as they were:
 - `VOLUME_ATTACHED`: another deployment holds a volume. Remove that deployment
   and restart again. A new deployment is refused for the same reason, because it
   takes over a volume only from the active deployment.
-- `RESOURCE_VALIDATION_FAILED`: a volume is deleted. Deploy the service again to
-  start it with its current volumes.
+- `RESOURCE_VALIDATION_FAILED`: a volume is deleted, or a restore replaced it.
+  Deploy the service again to start it with its current volumes.
+
+The second case comes up when the deploy that follows a restore fails. The old
+volume is kept, but it is no longer backed up, and the next deploy that succeeds
+mounts the restored one. Anything written to the old volume until then would be
+missing. If the service does not run with the restored data, restore another
+backup.
 
 The check runs a second time right before the containers start. Restarts and
 deploys of the same service also take turns, so neither starts a container

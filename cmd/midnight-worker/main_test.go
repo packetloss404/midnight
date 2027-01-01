@@ -706,6 +706,23 @@ func TestProcessLeasedDeployJobFailsLeaseOnExecutorError(t *testing.T) {
 	}
 }
 
+// The job of an action whose result is not recorded stays leased, so that
+// another attempt finishes the action after the lease expired.
+func TestProcessLeasedDeployJobKeepsAnUnrecordedAction(t *testing.T) {
+	store := &workerQueueStore{}
+	job := queue.Job{ID: "job-1", Queue: queue.Deploy, LeaseID: "worker-1"}
+	executor := fakeDeployExecutor{
+		outcome: deploy.ExecutionOutcome{OperationID: "op-1", FailureCode: failurecodes.InternalError},
+		err:     fmt.Errorf("stop: %w", deploy.ErrActionUnrecorded),
+	}
+	if _, err := processLeasedDeployJob(context.Background(), store, job, time.Minute, executor, nil); !errors.Is(err, deploy.ErrActionUnrecorded) {
+		t.Fatalf("processLeasedDeployJob() error = %v, want ErrActionUnrecorded", err)
+	}
+	if store.failedJobID != "" || store.completedJobID != "" {
+		t.Fatalf("store=%#v, want the job to stay leased", store)
+	}
+}
+
 func TestProcessLeasedDeployJobHeartbeatsDuringLongExecutor(t *testing.T) {
 	store := &workerQueueStore{heartbeatCh: make(chan time.Time, 4)}
 	job := queue.Job{ID: "job-1", Queue: queue.Deploy, LeaseID: "worker-1"}

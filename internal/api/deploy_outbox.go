@@ -607,7 +607,9 @@ func boundedOutboxError(err error) string {
 	if len(message) > 512 {
 		message = message[:512]
 	}
-	return message
+	// PostgreSQL rejects NUL characters and invalid UTF-8, which the cut above
+	// can leave at the end.
+	return strings.ToValidUTF8(strings.ReplaceAll(message, "\x00", ""), "")
 }
 
 func randomOutboxID(prefix string) string {
