@@ -32,7 +32,7 @@ on:
   workflow_dispatch:
 
 # Read-only by default. The harness uploads artifacts on failure via
-# actions/upload-artifact@v4 which only needs read scope.
+# actions/upload-artifact, which only needs read scope.
 permissions:
   contents: read
 

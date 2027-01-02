@@ -313,8 +313,8 @@ func TestRunRejectsBranchLikeWorkflowUsesReference(t *testing.T) {
 	}
 }
 
-// Release evidence may upload with the v4 tag or a commit SHA pinned to a v4
-// release; a pin to another major version is still refused.
+// Release evidence may upload with a tag from v4 on or a commit SHA pinned to
+// such a release; older versions and pins without a version are refused.
 func TestRunAcceptsPinnedReleaseEvidenceUpload(t *testing.T) {
 	pinned := "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2"
 	for _, tc := range []struct {
@@ -322,7 +322,10 @@ func TestRunAcceptsPinnedReleaseEvidenceUpload(t *testing.T) {
 		ok   bool
 	}{
 		{pinned, true},
-		{"actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v5.0.0", false},
+		{"actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2", true},
+		{"actions/upload-artifact@v10", true},
+		{"actions/upload-artifact@a8a3f3ad30e3422c9c7b888a15615d19a852ae32 # v3.1.3", false},
+		{"actions/upload-artifact@v3", false},
 		{"actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02", false},
 	} {
 		root := t.TempDir()
