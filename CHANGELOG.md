@@ -198,6 +198,13 @@ package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
   interrupted action now continues with the next attempt, and the worker closes
   actions that nothing will finish. That also releases the ones from before the
   upgrade.
+- A deploy no longer stays `RUNNING` forever. The operation was never closed if
+  the worker lost its connection to the database, if a build exceeded its time
+  limit, or if the output of a failing container could not be stored, and
+  `midnight up`, scripts and agents waited for it in vain. An interrupted deploy
+  now continues with the next attempt instead of being marked as failed, and the
+  worker closes deploys that nothing will finish. That also closes the ones from
+  before the upgrade. A continued deploy never replaces a newer one.
 - An environment can no longer be deleted while something runs in it. Its
   containers and cron schedules used to keep running, out of reach. Stop its
   services first. Schedules that were left behind this way start nothing any

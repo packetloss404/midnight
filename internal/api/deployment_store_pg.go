@@ -743,7 +743,7 @@ func (s *PostgresDeploymentStore) FailDeployment(ctx context.Context, id string,
 	if from == deploy.DeploymentBuilding {
 		extra += ", build_completed_at = CASE WHEN build_started_at IS NOT NULL THEN COALESCE(build_completed_at,$5) ELSE build_completed_at END"
 	}
-	return s.transition(ctx, id, from, deploy.DeploymentFailed, extra, code, message, now)
+	return s.transition(ctx, id, from, deploy.DeploymentFailed, extra, code, storableText(message), now)
 }
 
 // CancelDeployment moves an in-flight deployment to terminal canceled.
@@ -1287,6 +1287,21 @@ func (s *PostgresDeploymentStore) promoteDeployment(
 		}
 		if expectedActiveID != "" && cur != expectedActiveID {
 			return fmt.Errorf("%w: expected active %q, found %q", ErrPromotionConflict, expectedActiveID, cur)
+		}
+		if expectedActiveID == "" && cur != "" && cur != id {
+			// Nothing was active when this deploy was requested. It can be resumed
+			// after a later one finished, and must not replace that.
+			var newer bool
+			if err := tx.QueryRow(ctx,
+				`SELECT current.created_at > candidate.created_at
+				   FROM deployments current, deployments candidate
+				  WHERE current.id = $1 AND candidate.id = $2`, cur, id,
+			).Scan(&newer); err != nil {
+				return fmt.Errorf("promote: compare with the active deployment: %w", err)
+			}
+			if newer {
+				return fmt.Errorf("%w: a later deploy %q is already active", ErrPromotionConflict, cur)
+			}
 		}
 		if err := requireServiceManagedRoutesPublishedForPromotionInTx(
 			ctx,

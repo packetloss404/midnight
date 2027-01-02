@@ -599,7 +599,8 @@ func serveWorker(ctx context.Context, cfg workerConfig) error {
 	registerWorkerLifecycleObservers(observedStore, pool)
 	// Canonical deployment mirror (stage 2): drives the deployments-table row
 	// from the deploy-job outcome. Nil-safe downstream.
-	var deploymentStore api.DeploymentStore = api.NewPostgresDeploymentStore(pool)
+	canonicalStore := api.NewPostgresDeploymentStore(pool)
+	var deploymentStore api.DeploymentStore = canonicalStore
 	telemetryStore := observability.NewPostgresStore(pool)
 	variableKeyProvider, err := secrets.NewFileKeyProvider(secrets.FileKEKConfig{})
 	if err != nil {
@@ -885,16 +886,24 @@ func serveWorker(ctx context.Context, cfg workerConfig) error {
 	if _, err := store.Reclaim(ctx, time.Now().UTC()); err != nil {
 		return err
 	}
-	settleActions := func() {
-		settled, err := actionStore.SettleRuntimeActions(ctx)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "runtime action settlement failed: %v\n", err)
-		}
-		if settled > 0 {
-			fmt.Printf("closed %d runtime action(s) that had no work left\n", settled)
+	settle := func() {
+		for _, work := range []struct {
+			name   string
+			settle func(context.Context) (int, error)
+		}{
+			{"runtime action", actionStore.SettleRuntimeActions},
+			{"deploy", canonicalStore.SettleDeployments},
+		} {
+			settled, err := work.settle(ctx)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "%s settlement failed: %v\n", work.name, err)
+			}
+			if settled > 0 {
+				fmt.Printf("closed %d %s(s) that had no work left\n", settled, work.name)
+			}
 		}
 	}
-	settleActions()
+	settle()
 	reclaimTicker := time.NewTicker(cfg.ReclaimInterval)
 	defer reclaimTicker.Stop()
 	pollTicker := time.NewTicker(cfg.PollInterval)
@@ -931,7 +940,7 @@ func serveWorker(ctx context.Context, cfg workerConfig) error {
 			if _, err := store.Reclaim(ctx, now.UTC()); err != nil {
 				return err
 			}
-			settleActions()
+			settle()
 		case now := <-pollTicker.C:
 			if _, err := pumpDeployJobs(ctx, deployPool, store, cfg.WorkerID, cfg.LeaseTTL, now.UTC(), executor, deploymentStore, reportDeployJobError); err != nil {
 				fmt.Fprintf(os.Stderr, "deploy job leasing failed: %v\n", err)
@@ -1537,6 +1546,9 @@ func processLeasedDeployJobSerialized(ctx context.Context, store queue.Store, jo
 		}
 	}
 	promoted, err := prepareCanonicalDeployment(execCtx, deploymentStore, job)
+	if errors.Is(err, deploy.ErrUnrecorded) {
+		return deploy.ExecutionOutcome{}, errors.Join(err, stopHeartbeat())
+	}
 	if err != nil {
 		_ = stopHeartbeat()
 		if failErr := store.Fail(ctx, job.ID, job.LeaseID, string(failurecodes.ReconcileStepFailed)); failErr != nil {
@@ -1554,15 +1566,14 @@ func processLeasedDeployJobSerialized(ctx context.Context, store queue.Store, jo
 	// Success is committed by the executor's canonical-commit boundary before
 	// it drains prior replicas. Reconciliation records only failures; it must
 	// never re-promote or silently ignore a successful CAS.
-	if err != nil && !promoted {
-		reconcileCanonicalDeployment(ctx, deploymentStore, outcome)
-	}
-	if errors.Is(err, deploy.ErrActionUnrecorded) {
+	if err != nil && (promoted || errors.Is(err, deploy.ErrUnrecorded)) {
 		// Once the lease has expired, the job is queued again and another attempt
-		// finishes the action.
+		// finishes the deploy or the action. After the last attempt the worker
+		// closes what is still open.
 		return outcome, errors.Join(err, heartbeatErr)
 	}
 	if err != nil {
+		reconcileCanonicalDeployment(ctx, deploymentStore, outcome)
 		reason := string(outcome.FailureCode)
 		if reason == "" {
 			reason = string(failurecodes.InternalError)
@@ -1580,7 +1591,8 @@ func processLeasedDeployJobSerialized(ctx context.Context, store queue.Store, jo
 
 // prepareCanonicalDeployment reports promoted when an earlier attempt already
 // activated the deployment. That attempt ended before it completed the job, for
-// example because the worker died, so the replaced deployment may still run.
+// example because the worker died, so the replaced deployment may still run. An
+// error that wraps deploy.ErrUnrecorded says nothing about the deployment.
 func prepareCanonicalDeployment(ctx context.Context, store api.DeploymentStore, job queue.Job) (promoted bool, err error) {
 	if store == nil || deploy.IsDeploymentActionJob(job.Payload) {
 		return false, nil
@@ -1590,12 +1602,18 @@ func prepareCanonicalDeployment(ctx context.Context, store api.DeploymentStore, 
 		return false, err
 	}
 	record, err := store.GetDeploymentByOperation(ctx, payload.OperationID)
-	if err != nil {
+	if errors.Is(err, api.ErrDeploymentNotFound) {
 		return false, err
+	}
+	if err != nil {
+		return false, fmt.Errorf("%w: %w", deploy.ErrUnrecorded, err)
 	}
 	switch record.State {
 	case deploy.DeploymentQueued, deploy.DeploymentBuilding:
-		return false, store.MarkDeploymentDeploying(ctx, record.ID, record.State)
+		if err := store.MarkDeploymentDeploying(ctx, record.ID, record.State); err != nil {
+			return false, fmt.Errorf("%w: %w", deploy.ErrUnrecorded, err)
+		}
+		return false, nil
 	case deploy.DeploymentDeploying:
 		return false, nil
 	case deploy.DeploymentActive, deploy.DeploymentSuperseded:
@@ -1834,7 +1852,7 @@ func (u workerOperationUpdater) Transition(ctx context.Context, id orailtypes.ID
 		operation, err = u.store.Transition(ctx, id, state)
 	}
 	if err != nil {
-		return orailtypes.Operation{}, err
+		return orailtypes.Operation{}, operationUpdateError(err)
 	}
 	_, _ = u.store.AppendEvent(ctx, api.OperationEvent{OperationID: operation.ID, State: operation.State, Message: "deploy worker transitioned operation to " + string(state)})
 	return operation, nil
@@ -1843,10 +1861,17 @@ func (u workerOperationUpdater) Transition(ctx context.Context, id orailtypes.ID
 func (u workerOperationUpdater) Fail(ctx context.Context, id orailtypes.ID, code orailtypes.FailureCode, reason string) (orailtypes.Operation, error) {
 	operation, err := u.store.Fail(ctx, id, code, reason)
 	if err != nil {
-		return orailtypes.Operation{}, err
+		return orailtypes.Operation{}, operationUpdateError(err)
 	}
 	_, _ = u.store.AppendEvent(ctx, api.OperationEvent{OperationID: operation.ID, State: operation.State, Message: "deploy worker failed operation: " + reason})
 	return operation, nil
+}
+
+func operationUpdateError(err error) error {
+	if errors.Is(err, api.ErrOperationInvalidTransition) || errors.Is(err, api.ErrOperationNotFound) {
+		return fmt.Errorf("%w: %w", deploy.ErrOperationClosed, err)
+	}
+	return err
 }
 
 func (u workerOperationUpdater) CancelRequested(ctx context.Context, operationID string) (bool, error) {

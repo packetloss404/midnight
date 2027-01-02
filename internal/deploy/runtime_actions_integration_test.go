@@ -678,8 +678,8 @@ func TestAnInterruptedActionIsResumed(t *testing.T) {
 	}
 	ctx, loseLease := context.WithCancel(s.ctx)
 	s.host.stopping = loseLease
-	if err := s.applyIn(ctx, result); !errors.Is(err, deploy.ErrActionUnrecorded) {
-		t.Fatalf("interrupted stop = %v, want ErrActionUnrecorded", err)
+	if err := s.applyIn(ctx, result); !errors.Is(err, deploy.ErrUnrecorded) {
+		t.Fatalf("interrupted stop = %v, want ErrUnrecorded", err)
 	}
 	s.expectAction("after the interruption", result, "running", "RUNNING")
 
@@ -746,6 +746,10 @@ func TestAnActionWithoutWorkIsClosed(t *testing.T) {
 		{"queueing given up", func(result api.DeploymentActionResult) {
 			s.exec(`UPDATE staged_work_outbox SET state='failed' WHERE id=$1`, result.OutboxID)
 			s.exec(`UPDATE operations SET state='FAILED',code='DEPLOY_JOB_ENQUEUE_FAILED',reason='no queue' WHERE id=$1`, string(result.Operation.ID))
+		}, "failed", "FAILED"},
+		{"last delivery lost", func(result api.DeploymentActionResult) {
+			s.exec(`UPDATE staged_work_outbox SET state='delivering',attempt=max_attempts,lease_owner='test',
+				lease_expires_at=now()-interval '1 minute' WHERE id=$1`, result.OutboxID)
 		}, "failed", "FAILED"},
 		{"canceled while queued", func(result api.DeploymentActionResult) {
 			s.exec(`UPDATE staged_work_outbox SET available_at=now()-interval '1 minute' WHERE id=$1`, result.OutboxID)
