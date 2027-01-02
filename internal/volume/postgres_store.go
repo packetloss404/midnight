@@ -309,15 +309,20 @@ func (s *PostgresStore) MarkReady(ctx context.Context, id string) error {
 		return err
 	}
 	tag, err := s.Pool.Exec(ctx,
-		`UPDATE volumes SET status = CASE WHEN status IN ('soft_deleted','deleted','attached') THEN status ELSE 'ready' END,
-			updated_at = $1, resource_version = resource_version + 1 WHERE id = $2`,
+		`UPDATE volumes SET status = CASE WHEN status = 'attached' THEN status ELSE 'ready' END,
+			updated_at = $1, resource_version = resource_version + 1
+		  WHERE id = $2 AND status NOT IN ('restore_staged','restore_retained','soft_deleted','deleted')`,
 		s.now(), id,
 	)
 	if err != nil {
 		return fmt.Errorf("volume mark ready: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
-		return ErrVolumeNotFound
+		current, err := s.Get(ctx, id)
+		if err != nil {
+			return err
+		}
+		return notMountableError(current)
 	}
 	return nil
 }

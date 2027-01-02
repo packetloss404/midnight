@@ -94,6 +94,11 @@ func (a *Adapter) RunOneOff(ctx context.Context, request runtime.OneOffRequest) 
 			result.TimedOut = true
 			return result, nil
 		}
+		if request.ConfirmStart != nil {
+			if err := request.ConfirmStart(runCtx); err != nil {
+				return result, err
+			}
+		}
 		if err := a.client.ContainerStart(runCtx, inspect.ID); err != nil {
 			if oneOffTimedOut(ctx, runCtx) {
 				return a.stopTimedOutOneOff(ctx, result)
@@ -141,7 +146,7 @@ func (a *Adapter) RunOneOff(ctx context.Context, request runtime.OneOffRequest) 
 // StopOneOff stops the container of one attempt and returns once Docker
 // reports that it no longer runs. request needs only the identity RunOneOff was
 // called with: workload kind, deployment, image and spec digest. The container
-// is retained, as it is after a normal end.
+// is retained, as it is after a normal end, unless it was never started.
 func (a *Adapter) StopOneOff(ctx context.Context, request runtime.OneOffRequest, grace time.Duration) (runtime.OneOffStop, error) {
 	if a == nil || a.client == nil {
 		return runtime.OneOffStop{}, newError(failurecodes.AgentRuntimeUnavailable, "one-off Docker runtime is unavailable", "")
@@ -159,6 +164,21 @@ func (a *Adapter) StopOneOff(ctx context.Context, request runtime.OneOffRequest,
 	}
 	if err := validateExistingOneOff(inspect, request); err != nil {
 		return runtime.OneOffStop{}, err
+	}
+	if isCreatedOnly(inspect) {
+		// Another worker may be about to start it, which a stop would not
+		// prevent. Without force, Docker refuses when that already happened.
+		removeErr := a.client.ContainerRemove(ctx, inspect.ID, false)
+		if removeErr == nil || isNotFound(removeErr) {
+			return runtime.OneOffStop{}, nil
+		}
+		inspect, err = a.client.ContainerInspect(ctx, inspect.ID)
+		if isNotFound(err) {
+			return runtime.OneOffStop{}, nil
+		}
+		if err != nil || isCreatedOnly(inspect) {
+			return runtime.OneOffStop{}, newError(failurecodes.AgentRuntimeUnavailable, "remove unstarted one-off container failed", removeErr.Error())
+		}
 	}
 	stop := runtime.OneOffStop{ContainerName: name, ContainerID: inspect.ID}
 	if inspect.State == nil {
@@ -180,11 +200,13 @@ func (a *Adapter) StopOneOff(ctx context.Context, request runtime.OneOffRequest,
 			return stop, newError(failurecodes.AgentRuntimeUnavailable, "one-off container still runs after it was stopped", name)
 		}
 	}
-	if !strings.EqualFold(strings.TrimSpace(string(inspect.State.Status)), "created") {
-		code := inspect.State.ExitCode
-		stop.ExitCode = &code
-	}
+	code := inspect.State.ExitCode
+	stop.ExitCode = &code
 	return stop, nil
+}
+
+func isCreatedOnly(inspect container.InspectResponse) bool {
+	return inspect.State != nil && strings.EqualFold(strings.TrimSpace(string(inspect.State.Status)), "created")
 }
 
 func (a *Adapter) createOneOff(ctx context.Context, request runtime.OneOffRequest, name string) (container.InspectResponse, error) {

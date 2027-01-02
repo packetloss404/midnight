@@ -72,7 +72,7 @@ export function deploymentActionState(d: DeploymentResource): DeploymentActionSt
     canRollback: runtimeKnown && !inFlight && !active && desired !== "removed",
     canRestart: runtimeKnown && !inFlight && active && desired !== "removed",
     canStop: runtimeKnown && !inFlight && active && (desired === "running" || stopUnconfirmed),
-    canRemove: runtimeKnown && !inFlight && !active && desired !== "removed",
+    canRemove: runtimeKnown && !inFlight && desired !== "removed" && (!active || desired === "stopped"),
     canCancel: inFlight,
   };
 }

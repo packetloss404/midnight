@@ -223,6 +223,49 @@ func exitFakePredeploy(engine *fakeEngine, exitCode int, finishedAt time.Time) {
 	}
 }
 
+// A stop that finds the container created but not started must keep another
+// worker from starting it, and a worker must ask before it starts one.
+func TestStopOneOffKeepsAnUnstartedContainerFromRunning(t *testing.T) {
+	ctx := context.Background()
+	adapter, engine := newTestAdapter(t)
+	request := oneOffFixture(time.Minute)
+	request.WorkloadKind = WorkloadKindCron
+	adapter.SetSignatureVerifier(StaticSignatureVerifier{
+		Signed: map[string]struct{}{request.ScheduleRequest.Image: {}},
+	})
+	refused := errors.New("the run is being stopped")
+	request.ConfirmStart = func(context.Context) error { return refused }
+	if _, err := adapter.RunOneOff(ctx, request); !errors.Is(err, refused) {
+		t.Fatalf("run = %v, want the refusal", err)
+	}
+	if engine.createCalls != 1 || engine.startCalls != 0 {
+		t.Fatalf("create calls = %d, start calls = %d; want the question between them", engine.createCalls, engine.startCalls)
+	}
+
+	engine.failRemove = errors.New("daemon is unreachable")
+	if _, err := adapter.StopOneOff(ctx, request, time.Second); err == nil {
+		t.Fatal("an unstarted container that stays was reported as stopped")
+	}
+	engine.failRemove = nil
+
+	// The other worker passed its question before the stop was recorded.
+	var stop runtime.OneOffStop
+	var stopErr error
+	request.ConfirmStart = func(context.Context) error {
+		stop, stopErr = adapter.StopOneOff(ctx, request, time.Second)
+		return nil
+	}
+	if _, err := adapter.RunOneOff(ctx, request); err == nil {
+		t.Fatal("the container was started after the stop")
+	}
+	if stopErr != nil || stop != (runtime.OneOffStop{}) {
+		t.Fatalf("stop of an unstarted container = %+v, %v", stop, stopErr)
+	}
+	if len(engine.containers) != 0 {
+		t.Fatal("the unstarted container is still there")
+	}
+}
+
 func TestStopOneOffReportsOnlyAConfirmedStop(t *testing.T) {
 	ctx := context.Background()
 	adapter, engine := newTestAdapter(t)

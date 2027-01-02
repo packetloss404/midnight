@@ -75,6 +75,24 @@ describe("deploymentActionState", () => {
     });
   });
 
+  it("offers to remove the active deployment once it is stopped", () => {
+    const active = {
+      id: "dep_active",
+      service_id: "svc_1",
+      operation_id: "op_active",
+      operation_state: "SUCCEEDED",
+      status: "ACTIVE",
+      active: true,
+      runtime_desired_state: "stopped",
+      runtime_observed_state: "stopped",
+    } satisfies DeploymentResource;
+    expect(deploymentActionState(active).canRemove).toBe(true);
+    // A container that could not be stopped is what remove is for.
+    expect(deploymentActionState({ ...active, runtime_observed_state: "running" }).canRemove).toBe(true);
+    expect(deploymentActionState({ ...active, operation_state: "RUNNING" }).canRemove).toBe(false);
+    expect(deploymentActionState({ ...active, active: false, runtime_desired_state: "removed" }).canRemove).toBe(false);
+  });
+
   it("offers stop again until the stop is confirmed", () => {
     const stopping = {
       id: "dep_active",

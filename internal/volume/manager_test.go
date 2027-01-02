@@ -573,3 +573,55 @@ func TestMemoryStoreEarlierAttachmentGivesNoRightToATakenVolume(t *testing.T) {
 		}
 	}
 }
+
+// A restore can be applied while a deploy prepares its volumes. The deploy must
+// not bring the replaced volume back, and not mount it either.
+func TestManagerDoesNotReviveAVolumeThatWasReplacedMeanwhile(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, status := range []Status{StatusRestoreStaged, StatusRestoreRetained, StatusSoftDeleted} {
+		mgr, store, fake := newManagerHarness(t)
+		vol, err := store.Create(ctx, VolumeCreateInput{ProjectID: "p", EnvironmentID: "e", ServiceID: "s", Name: "d", MountPath: "/data"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mgr.Driver = NewDockerDriver(&changingVolumeClient{fakeDockerVolumeClient: fake, change: func() {
+			store.mu.Lock()
+			defer store.mu.Unlock()
+			changed := store.volumes[vol.ID]
+			changed.Status = status
+			store.volumes[vol.ID] = changed
+		}})
+		_, err = mgr.EnsureForDeployment(ctx, DeploymentAttachments{
+			DeploymentID: "dep_1", InstanceID: "inst_1",
+			ProjectID: "p", ServiceID: "s", EnvironmentID: "e",
+			Replicas:    1,
+			Attachments: []AttachmentInput{{VolumeID: vol.ID, MountPath: "/data"}},
+		})
+		var typed *LifecycleError
+		if !errors.As(err, &typed) || typed.FailureCode != failurecodes.ResourceValidationFailed {
+			t.Fatalf("deploy with a volume that became %s = %v, want a validation failure", status, err)
+		}
+		if got, _ := store.Get(ctx, vol.ID); got.Status != status {
+			t.Fatalf("the volume went from %s to %s", status, got.Status)
+		}
+		attachments, _ := store.ListAttachments(ctx, vol.ID)
+		for _, attachment := range attachments {
+			if attachment.Status != AttachmentDetached {
+				t.Fatalf("the failed deploy kept its hold on the volume: %+v", attachment)
+			}
+		}
+	}
+}
+
+// changingVolumeClient lets a test act between the checks of a deploy and the
+// moment its volume is marked ready.
+type changingVolumeClient struct {
+	*fakeDockerVolumeClient
+	change func()
+}
+
+func (c *changingVolumeClient) VolumeCreate(ctx context.Context, name, driver string, labels, opts map[string]string) (DockerInfo, error) {
+	c.change()
+	return c.fakeDockerVolumeClient.VolumeCreate(ctx, name, driver, labels, opts)
+}

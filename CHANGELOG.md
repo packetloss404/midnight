@@ -219,6 +219,31 @@ package advances from `0.1.0~alpha-6` to `0.1.0~alpha.1-1`.
 - The CPU limit in the console accepts `.5`. If the old value was selected and
   typed over, it became 5 cores. The review of pending changes shows the CPU and
   memory limits.
+- The console says which CPU and memory limits are too small before it saves
+  them. It offers **Remove** for an active deployment that is stopped.
+- Nothing can be restarted, redeployed or rolled back any more once its service,
+  environment or project is deleted. An action requested at the same moment as
+  the deletion could start the container again.
+- A cron run that is being stopped is always recorded as `CRON_RUN_STOPPED`. If
+  the worker was interrupted during the stop, or a second worker followed the
+  run, it could be recorded as a failure of its own and tried again. A run that
+  is stopped before its container starts no longer starts.
+- The container cleanup releases the volume of a container before it removes
+  the container. If that failed, nothing tried it again.
+- A volume that a restore has replaced, or that is deleted, is no longer marked
+  as ready by a deploy that was still starting.
+- An environment with deleted volumes can be duplicated.
+- A log line that a container is still writing is stored once it is complete,
+  not in pieces. The collector no longer reads the logs of every stopped
+  container in each pass.
+- The CLI reports an accepted change as a success when it cannot remove its
+  retry record, and warns about the record. Where it cannot keep such a record,
+  for example without a home directory, it says what to do. Two identical
+  commands that run side by side no longer clear each other's record, and
+  `midnight remove` can be repeated after a lost reply.
+- The API description of `DELETE /services/{id}` says when a volume blocks the
+  deletion. The console requires the Node.js versions that its tools support:
+  20.19, 22.12 or 24 and later.
 - The documentation no longer says that `redeploy` applies changed settings. It
   replays a deployment with the settings it was created with. The advice for
   `VOLUME_ATTACHED` and `CRON_RUN_STOPPED` now names the step that helps.

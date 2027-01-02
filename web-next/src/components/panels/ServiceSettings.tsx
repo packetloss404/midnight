@@ -603,9 +603,10 @@ function InstanceSettings({
 				<div className="grid items-start gap-3 sm:grid-cols-2">
 					<NumberField
 						label="CPU limit (cores)"
-						hint="Cap for each instance; 0.5 is half a core. Zero means no limit."
+						hint="Cap for each instance, at least 0.01; 0.5 is half a core. Zero means no limit."
 						value={draft.cpu_limit_millicores / 1000}
 						min={0}
+						minLimit={0.01}
 						max={1024}
 						step={0.001}
 						onChange={(value) =>
@@ -620,6 +621,7 @@ function InstanceSettings({
 						hint="Hard cap for each instance, at least 16. An instance that exceeds it is killed. Zero means no limit."
 						value={draft.memory_limit_mib}
 						min={0}
+						minLimit={16}
 						max={1048576}
 						onChange={(value) => update("memory_limit_mib", value)}
 					/>
@@ -896,6 +898,7 @@ function NumberField({
 	hint,
 	value,
 	min,
+	minLimit,
 	max,
 	step,
 	disabled,
@@ -905,6 +908,8 @@ function NumberField({
 	hint?: string;
 	value: number;
 	min: number;
+	/** The smallest limit, for a field in which zero means no limit. */
+	minLimit?: number;
 	max: number;
 	step?: number;
 	disabled?: boolean;
@@ -913,9 +918,17 @@ function NumberField({
 	// The text while it is edited. Showing the number at once would turn an
 	// empty field into 0, so typing ".5" would end up as 5.
 	const [text, setText] = useState<string | null>(null);
+	const inputRef = useRef<HTMLInputElement>(null);
+	useEffect(() => {
+		const tooSmall = minLimit !== undefined && value > 0 && value < minLimit;
+		inputRef.current?.setCustomValidity(
+			tooSmall ? `Enter at least ${minLimit}, or 0 for no limit.` : "",
+		);
+	}, [value, minLimit]);
 	return (
 		<Field label={label} hint={hint}>
 			<TextInput
+				ref={inputRef}
 				type="number"
 				value={text ?? value}
 				min={min}
@@ -1043,7 +1056,7 @@ function serviceDeleteErrorMessage(error: unknown): string {
 		case "SERVICE_DELETE_RUNNING":
 			return "This service is still running. Stop its deployment from the Deployments tab, then delete it.";
 		case "SERVICE_DELETE_BLOCKED":
-			return "Something still holds this service: a volume that is still attached, an open pull-request preview, or an upload that has not finished. Clear it, then try again.";
+			return "Something still holds this service: a volume whose container is not confirmed stopped, an open pull-request preview, or an upload that has not finished. Remove that deployment, close the preview or let the upload finish, then try again.";
 		case "AUTHORIZATION_DENIED":
 			return "You do not have permission to delete services in this project. Ask a project owner.";
 		case "PRECONDITION_FAILED":

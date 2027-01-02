@@ -139,9 +139,7 @@ func (m *Manager) RequiresSerialTakeover(ctx context.Context, dep DeploymentAtta
 	}
 	for _, vol := range volumes {
 		if vol.ProjectID != dep.ProjectID || vol.ServiceID != dep.ServiceID || vol.EnvironmentID != dep.EnvironmentID ||
-			!validMountPath(vol.MountPath) ||
-			vol.Status == StatusRestoreStaged || vol.Status == StatusRestoreRetained ||
-			vol.Status == StatusSoftDeleted || vol.Status == StatusDeleted {
+			!validMountPath(vol.MountPath) || !vol.Status.mountable() {
 			return false, &LifecycleError{
 				FailureCode: failurecodes.ResourceValidationFailed,
 				Message:     fmt.Sprintf("volume manager: durable intent is invalid for %s", vol.ID),
@@ -452,8 +450,7 @@ func (m *Manager) PrepareForDeployment(ctx context.Context, dep DeploymentAttach
 				Message:     fmt.Sprintf("volume manager: volume %s is outside deployment scope", vol.ID),
 			}
 		}
-		if vol.Status == StatusRestoreStaged || vol.Status == StatusRestoreRetained ||
-			vol.Status == StatusSoftDeleted || vol.Status == StatusDeleted {
+		if !vol.Status.mountable() {
 			return PreparedAttachments{}, &LifecycleError{
 				FailureCode: failurecodes.ResourceValidationFailed,
 				Message:     fmt.Sprintf("volume manager: volume %s is %s", in.VolumeID, vol.Status),
@@ -518,6 +515,12 @@ func (m *Manager) PrepareForDeployment(ctx context.Context, dep DeploymentAttach
 		}
 		if err := m.Store.MarkReady(ctx, vol.ID); err != nil {
 			m.detachPrepared(ctx, prepared)
+			if errors.Is(err, ErrVolumeInvalid) {
+				return PreparedAttachments{}, &LifecycleError{
+					FailureCode: failurecodes.ResourceValidationFailed,
+					Message:     fmt.Sprintf("volume manager: %v", err),
+				}
+			}
 			return PreparedAttachments{}, fmt.Errorf("volume manager: mark ready %s: %w", vol.ID, err)
 		}
 		prepared.Mounts = append(prepared.Mounts, AttachedVolume{

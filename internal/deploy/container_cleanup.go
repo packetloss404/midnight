@@ -182,17 +182,19 @@ func (c *ContainerCleaner) remove(
 		if err := c.Store.MarkInstanceRemoved(ctx, item.DeploymentID, item.InstanceID, "stopped"); err != nil {
 			return false, err
 		}
+		// The deploy that replaced this one normally released the volumes. A
+		// lease that was left behind would keep them blocked for good. It goes
+		// before the container, because only a container that is still listed is
+		// tried again when this fails.
+		if err := c.Volumes.DetachDeployment(ctx, item.DeploymentID, item.InstanceID); err != nil {
+			return false, fmt.Errorf("release volumes: %w", err)
+		}
 	}
 	if err := c.Runtime.RemoveStoppedContainer(ctx, item.ContainerID); err != nil {
 		return false, err
 	}
 	if isInstance {
-		// The deploy that replaced this one normally released the volumes. A
-		// lease that was left behind would keep them blocked for good.
-		return true, errors.Join(
-			c.Volumes.DetachDeployment(ctx, item.DeploymentID, item.InstanceID),
-			c.Store.MarkInstanceRemoved(ctx, item.DeploymentID, item.InstanceID, "removed"),
-		)
+		return true, c.Store.MarkInstanceRemoved(ctx, item.DeploymentID, item.InstanceID, "removed")
 	}
 	return true, nil
 }

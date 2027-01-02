@@ -213,7 +213,7 @@ deployment was replaced, stopped or removed, and `restart`, `stop` and `remove`
 if the deployment is in another state again. If the earlier `redeploy`,
 `rollback`, `restart`, `stop` or `remove` failed, it is also sent again.
 `service delete` and `environment delete` succeed if the earlier request already
-deleted the resource.
+deleted the resource, and `remove` if it already removed the deployment.
 
 `redeploy` without `--deployment` and `rollback --previous` choose the deployment
 themselves. If the outcome is unknown, the CLI remembers the choice, so the same
@@ -225,7 +225,9 @@ A kept key is a file in `midnight/pending-mutations` in the user's cache
 directory. It holds only the random key, and its name is a hash. For a deployment
 that the CLI chose, a second file holds the IDs of that deployment and of the
 active one. Set `MIDNIGHT_CLI_MUTATION_JOURNAL_DIR` to use another directory, for
-example in a container without a home directory.
+example in a container without a home directory. If the CLI cannot remove a file
+after the server has answered, the command still succeeds and a warning names the
+file.
 
 With `--idempotency-key` the CLI keeps no key, and every use of that key within
 24 hours returns the first result. That applies per deployment: in a script, pass

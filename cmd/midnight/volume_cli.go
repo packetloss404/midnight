@@ -240,10 +240,7 @@ func runVolumeBackupCreate(args []string, stdout, stderr io.Writer) int {
 		JobID string          `json:"job_id"`
 	}
 	raw, err := client.doJSON(http.MethodPost, path, body, attempt.Key, &accepted)
-	if finishErr := attempt.Finish(err); finishErr != nil {
-		fmt.Fprintf(stderr, "midnight volume backup create: %s\n", finishErr)
-		return 1
-	}
+	warnUnclearedAttempt(stderr, "volume backup create", attempt.Finish(err))
 	if err != nil {
 		writeMutationFailure(stderr, "volume backup create", err, attempt.Key)
 		return 1
@@ -283,10 +280,7 @@ func runVolumeBackupRestore(args []string, stdout, stderr io.Writer) int {
 		JobID string           `json:"job_id"`
 	}
 	raw, err := client.doJSON(http.MethodPost, path, body, attempt.Key, &accepted)
-	if finishErr := attempt.Finish(err); finishErr != nil {
-		fmt.Fprintf(stderr, "midnight volume backup restore: %s\n", finishErr)
-		return 1
-	}
+	warnUnclearedAttempt(stderr, "volume backup restore", attempt.Finish(err))
 	if err != nil {
 		writeMutationFailure(stderr, "volume backup restore", err, attempt.Key)
 		return 1

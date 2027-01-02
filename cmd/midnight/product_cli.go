@@ -1798,10 +1798,7 @@ func runDeployImage(args []string, stdout, stderr io.Writer) int {
 	}
 	var operation orailtypes.Operation
 	raw, err := client.doJSON(http.MethodPost, path, request, attempt.Key, &operation)
-	if finishErr := attempt.Finish(err); finishErr != nil {
-		fmt.Fprintf(stderr, "midnight deploy image: %s\n", finishErr)
-		return 1
-	}
+	warnUnclearedAttempt(stderr, "deploy image", attempt.Finish(err))
 	if err != nil {
 		writeMutationFailure(stderr, "deploy image", err, attempt.Key)
 		return 1

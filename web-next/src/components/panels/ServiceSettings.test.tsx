@@ -428,6 +428,39 @@ describe("ServiceSettings durable config editor", () => {
 		});
 	});
 
+	it("does not save a limit below the smallest one", async () => {
+		const user = userEvent.setup();
+		render(
+			<ServiceSettings
+				authority="human"
+				mode="runtime"
+				serviceId="svc_web"
+				environmentId="env_prod"
+				projectId="prj_1"
+			/>,
+		);
+		const save = screen.getByRole("button", { name: "Save desired config" });
+		for (const [name, tooSmall, smallest, saved] of [
+			[/CPU limit \(cores\)/, "0.005", "0.01", { cpu_limit_millicores: 10 }],
+			[/Memory limit \(MiB\)/, "15", "16", { memory_limit_mib: 16 }],
+		] as const) {
+			settings.mutate.mockClear();
+			const input = screen.getByLabelText<HTMLInputElement>(name);
+			await user.clear(input);
+			await user.type(input, tooSmall);
+			await user.click(save);
+			expect(settings.mutate).not.toHaveBeenCalled();
+			expect(input.validationMessage).toBe(
+				`Enter at least ${smallest}, or 0 for no limit.`,
+			);
+
+			await user.clear(input);
+			await user.type(input, smallest);
+			await user.click(save);
+			expect(settings.mutate.mock.calls[0]?.[0]).toMatchObject({ config: saved });
+		}
+	});
+
 	it("accepts a CPU limit that starts with a decimal point", async () => {
 		const user = userEvent.setup();
 		render(
@@ -643,7 +676,7 @@ describe("ServiceSettings danger zone", () => {
 		});
 		renderDangerZone();
 		expect(screen.getByRole("alert")).toHaveTextContent(
-			/a volume that is still attached/,
+			/a volume whose container is not confirmed stopped.*Remove that deployment/,
 		);
 	});
 

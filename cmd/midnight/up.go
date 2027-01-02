@@ -269,10 +269,8 @@ func (u upUpload) deploy(explicitKey string, stderr io.Writer) (operationID, dep
 		if err != nil {
 			writeMutationFailure(stderr, "up", err, attempt.Key)
 		}
-		if finishErr != nil {
-			fmt.Fprintf(stderr, "midnight up: %s\n", finishErr)
-		}
-		if err != nil || finishErr != nil {
+		warnUnclearedAttempt(stderr, "up", finishErr)
+		if err != nil {
 			return "", "", false
 		}
 		if attempt.resumed && !resent {
@@ -283,6 +281,10 @@ func (u upUpload) deploy(explicitKey string, stderr io.Writer) (operationID, dep
 				fmt.Fprintf(stderr, "midnight up: could not check whether the earlier deployment is still current: %s\n",
 					redactUpCredential(err.Error(), u.token))
 			} else if !isCurrentDeployment(deployments, deploymentID) {
+				if finishErr != nil {
+					fmt.Fprintln(stderr, "midnight up: this is the answer to an earlier upload that is no longer current; nothing was deployed")
+					return "", "", false
+				}
 				continue // The key is cleared, so this starts a new deployment.
 			}
 		}

@@ -148,8 +148,12 @@ func (e *CronExecutor) HasSchedule(ctx context.Context, deploymentID string) (bo
 // longer runs. A run that waits for a retry is canceled. The caller must have
 // begun a runtime action, which keeps new runs from starting.
 //
-// When the container cannot be stopped nothing is recorded: the run stays
-// 'running' and the cron executor observes it again once the action failed.
+// When the container cannot be stopped the run stays 'running' and the cron
+// executor observes it again once the action failed.
+//
+// The stop is marked on the run before the container is looked up. A worker
+// that is about to start the container reads the mark after creating it, so it
+// either sees the mark or the lookup sees its container.
 func (e *CronExecutor) StopRuns(ctx context.Context, deploymentID string, grace time.Duration) error {
 	run, err := e.Store.openRun(ctx, deploymentID)
 	if err != nil || run == nil {
@@ -161,11 +165,25 @@ func (e *CronExecutor) StopRuns(ctx context.Context, deploymentID string, grace 
 		if !ok {
 			return errors.New("the runtime cannot stop a cron run")
 		}
+		// An earlier try of this action was cut off. It may have stopped the
+		// container already, so an exit is no longer the run's own result.
+		resumed := run.stopping()
+		if err := e.Store.markStopping(ctx, run.ID, e.now()); err != nil {
+			return err
+		}
+		run.FailureCode = failurecodes.CronRunStopped
 		if err := e.interrupt(ctx, run.ID); err != nil {
 			return fmt.Errorf("interrupt cron run %s: %w", run.ID, err)
 		}
 		if stopped, err = stopper.StopOneOff(ctx, cronOneOffRequest(*run), grace); err != nil {
-			return fmt.Errorf("stop cron run %s: %w", run.ID, err)
+			err = fmt.Errorf("stop cron run %s: %w", run.ID, err)
+			if ctx.Err() == nil {
+				err = errors.Join(err, e.Store.clearStopping(ctx, e.Store.Pool, run.ID))
+			}
+			return err
+		}
+		if resumed && stopped.ExitCode != nil {
+			stopped.Interrupted = true
 		}
 		if stopped.ExitCode != nil && !stopped.Interrupted {
 			// It ended on its own first, so it keeps its own result.
@@ -216,6 +234,47 @@ func (s *PostgresCronStore) openRun(ctx context.Context, deploymentID string) (*
 		return nil, fmt.Errorf("look up open cron run: %w", err)
 	}
 	return &run, nil
+}
+
+// errCronRunStopping says that a runtime action took a run over.
+var errCronRunStopping = errors.New("the cron run is being stopped")
+
+// stopping reports whether a runtime action is ending the run. Until that is
+// confirmed the run stays 'running' and carries the code it may end with.
+func (r CronOccurrence) stopping() bool {
+	return r.State == CronRunRunning && r.FailureCode == failurecodes.CronRunStopped
+}
+
+func (s *PostgresCronStore) markStopping(ctx context.Context, runID string, now time.Time) error {
+	if _, err := s.Pool.Exec(ctx, `
+		UPDATE cron_occurrence_runs
+		   SET failure_code=$2,failure_message='is being stopped',updated_at=$3,resource_version=resource_version+1
+		 WHERE id=$1 AND state='running'`, runID, string(failurecodes.CronRunStopped), now); err != nil {
+		return fmt.Errorf("mark cron run %s as stopping: %w", runID, err)
+	}
+	return nil
+}
+
+// clearStopping takes the mark back: the run goes on.
+func (s *PostgresCronStore) clearStopping(ctx context.Context, conn pg.Conn, runID string) error {
+	if _, err := conn.Exec(ctx, `
+		UPDATE cron_occurrence_runs SET failure_code='',failure_message='',resource_version=resource_version+1
+		 WHERE id=$1 AND state='running' AND failure_code=$2`, runID, string(failurecodes.CronRunStopped)); err != nil {
+		return fmt.Errorf("clear the stop mark of cron run %s: %w", runID, err)
+	}
+	return nil
+}
+
+// confirmStart fails when the attempt may no longer start its container.
+func (s *PostgresCronStore) confirmStart(ctx context.Context, claimed CronOccurrence) error {
+	current, err := scanCronOccurrence(s.Pool.QueryRow(ctx, cronRunSelect+` WHERE id=$1`, claimed.ID))
+	if err != nil {
+		return fmt.Errorf("confirm cron run %s: %w", claimed.ID, err)
+	}
+	if current.State != CronRunRunning || current.Attempt != claimed.Attempt || current.stopping() {
+		return errCronRunStopping
+	}
+	return nil
 }
 
 // cancelCronRun closes an unfinished run without another attempt. A finished

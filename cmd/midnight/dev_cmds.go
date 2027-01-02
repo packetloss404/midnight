@@ -568,6 +568,15 @@ func runRuntimeAction(action string, args []string, stdout, stderr io.Writer) in
 	target := strings.TrimSpace(*deploymentID)
 	if target == "" {
 		target, err = latestActiveDeployment(credentials.APIBase, credentials.Token, link.ServiceID, environmentID)
+		if err != nil && action == "remove" {
+			// The deployment is no longer active once it is removed. When the
+			// reply to that was lost, this is the retry.
+			if removed := unconfirmedRemoval(
+				credentials.APIBase, credentials.Token, link.ServiceID, environmentID, *explicitKey,
+			); removed != "" {
+				target, err = removed, nil
+			}
+		}
 		if err != nil {
 			fmt.Fprintf(stderr, "midnight %s: %s\n", action, err)
 			return 1
@@ -605,8 +614,8 @@ func runRuntimeAction(action string, args []string, stdout, stderr io.Writer) in
 			credentials.Token, "runtime-"+other, http.MethodPost,
 			deploymentActionPath(link.ServiceID, target, other), nil,
 		); err != nil {
-			fmt.Fprintf(stderr, "midnight %s: %s\n", action, err)
-			return 1
+			fmt.Fprintf(stderr, "midnight %s: warning: the action was accepted, but the retry record of an earlier %s could not be removed: %s; "+
+				"delete that file, or the next %s may only repeat its old answer\n", action, other, err, other)
 		}
 	}
 	return 0
@@ -973,18 +982,14 @@ func runDomainAdd(args []string, stdout, stderr io.Writer) int {
 			*key, client.token, "generated-domain-add", http.MethodPost, path, request,
 		)
 		if err != nil {
-			fmt.Fprintf(stderr, "midnight domain add: invalid idempotency key: %s\n", err)
+			fmt.Fprintf(stderr, "midnight domain add: prepare retry-safe request: %s\n", err)
 			return 64
 		}
 		var created cliGeneratedDomain
 		raw, requestErr := client.doJSON(http.MethodPost, path, request, attempt.Key, &created)
-		finishErr := attempt.Finish(requestErr)
+		warnUnclearedAttempt(stderr, "domain add", attempt.Finish(requestErr))
 		if requestErr != nil {
 			writeMutationFailure(stderr, "domain add", requestErr, attempt.Key)
-			return 1
-		}
-		if finishErr != nil {
-			fmt.Fprintf(stderr, "midnight domain add: %s\n", finishErr)
 			return 1
 		}
 		if err := validateCLIResponseStrict(raw, &created); err != nil {
@@ -1125,20 +1130,16 @@ func runDomainDelete(args []string, stdout, stderr io.Writer) int {
 			*key, client.token, "generated-domain-delete", http.MethodDelete, path, request,
 		)
 		if err != nil {
-			fmt.Fprintf(stderr, "midnight domain delete: invalid idempotency key: %s\n", err)
+			fmt.Fprintf(stderr, "midnight domain delete: prepare retry-safe request: %s\n", err)
 			return 64
 		}
 		_, requestErr := client.doJSONIfMatch(
 			http.MethodDelete, path, request, attempt.Key, cliVersionETag(*expectedVersion), nil,
 		)
-		finishErr := attempt.Finish(requestErr)
+		warnUnclearedAttempt(stderr, "domain delete", attempt.Finish(requestErr))
 		if requestErr != nil {
 			requestErr = explainNamedVersion(requestErr, "domain", *expectedVersion, "deleted", "midnight domain list")
 			writeMutationFailure(stderr, "domain delete", requestErr, attempt.Key)
-			return 1
-		}
-		if finishErr != nil {
-			fmt.Fprintf(stderr, "midnight domain delete: %s\n", finishErr)
 			return 1
 		}
 		fmt.Fprintf(stdout, "Deleted generated domain %s at version %d\n", domainID, *expectedVersion)
@@ -1768,6 +1769,30 @@ func latestActiveDeployment(apiBase, token, serviceID, environmentID string) (st
 		}
 	}
 	return "", fmt.Errorf("service %s has no active deployment in environment %s", serviceID, environmentID)
+}
+
+// unconfirmedRemoval returns the removed deployment whose removal this user
+// requested without getting the reply, or an empty string.
+func unconfirmedRemoval(apiBase, token, serviceID, environmentID, explicitKey string) string {
+	deployments, err := listServiceDeployments(apiBase, token, serviceID, environmentID)
+	if err != nil {
+		return ""
+	}
+	for _, deployment := range deployments {
+		if deployment.RuntimeState != "removed" {
+			continue
+		}
+		recordPath, err := pendingMutationRecordPath(
+			token, "runtime-remove", http.MethodPost, deploymentActionPath(serviceID, deployment.canonicalID(), "remove"), nil,
+		)
+		if err != nil {
+			return ""
+		}
+		if key, err := readPendingMutationKey(recordPath); err == nil && (explicitKey == "" || explicitKey == key) {
+			return deployment.canonicalID()
+		}
+	}
+	return ""
 }
 
 func pickActiveDeployment(apiBase, token, serviceID, environmentID string) (deploymentChoice, error) {

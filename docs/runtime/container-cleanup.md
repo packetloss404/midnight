@@ -22,15 +22,17 @@ container when all of these are true:
 - It stopped at least 7 days ago. See [Retention](#retention).
 - The log collector has read its logs to the end since it stopped. This does
   not apply after a deletion, because logs of a deleted service are no longer
-  stored. A line longer than 64 KiB is stored up to that length.
+  stored. A line longer than 64 KiB is stored up to that length. Once a
+  container has been stopped for an hour, the collector reads it again only
+  every 45 minutes.
 - No stop, restart or remove action is queued or running for the deployment.
 - For a pre-deploy command, the result is recorded. For a cron run, the run is
   recorded as succeeded or failed. While a retry is still to come, the
   containers of the earlier attempts stay too.
 
-When the container of a replaced deployment still held a volume, removing it
-also releases the volume. A deploy that applies a volume restore used to leave
-such a hold behind.
+When the container of a replaced deployment still holds a volume, the volume is
+released first. If that fails, the container stays and the next pass tries
+again. A deploy that applies a volume restore used to leave such a hold behind.
 
 The deployment, its events, its cron run history and its stored logs stay. So do
 Docker volumes, images and networks.

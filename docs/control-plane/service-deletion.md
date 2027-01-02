@@ -176,8 +176,7 @@ which commits authorization, replay, the removal, and audit evidence together.
 Any other principal (the installation recovery bearer) goes through
 `PostgresResourceStore.DeleteServiceCAS`. Both call the same
 `deleteServiceInTx`, so the two surfaces cannot drift on which rows survive.
-The recovery path is unavailable when tenant reads are enabled, matching how
-conditional environment deletion already behaves.
+The installation recovery bearer keeps its path when human sessions are in use.
 
 ## Schema change
 

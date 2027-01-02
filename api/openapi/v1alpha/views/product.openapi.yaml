@@ -4524,7 +4524,7 @@ paths:
         Removes the service together with the live intent it owns: its variables, its per-environment configuration, its published domains and HTTP routes, its TCP listeners, its persistent volumes, its repository link, and any unapplied environment changes that name it. Volumes are soft-deleted: they are hidden and cannot be restored through the API, but their data stays on the host's disk. Encrypted historical variable versions and the service's finished deployment records are kept as history.
 
 
-        This route never stops, drains, or removes a container. A service that still has running or in-flight deployment intent is refused with `SERVICE_DELETE_RUNNING`; stop the deployment through `POST /services/{service_id}/deployments/{deployment_id}/actions/stop` first. A service whose storage is still attached, whose pull-request preview is still open, or whose source upload has not finished is refused with `SERVICE_DELETE_BLOCKED`.
+        This route never stops, drains, or removes a container. A service that still has running or in-flight deployment intent is refused with `SERVICE_DELETE_RUNNING`; stop the deployment through `POST /services/{service_id}/deployments/{deployment_id}/actions/stop` first. A service is refused with `SERVICE_DELETE_BLOCKED` while one of its volumes is attached to a container that is not confirmed stopped, its pull-request preview is still open, or its source upload has not finished. A volume that a stopped deployment keeps does not block the deletion.
 
 
         Requires current `service.delete`, exactly one `Idempotency-Key`, and an `If-Match` carrying the strong service resource version returned by `GET /services/{id}`. Replay returns the stored response, including a stored refusal.

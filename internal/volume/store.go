@@ -4,6 +4,7 @@ package volume
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -94,7 +95,9 @@ type Store interface {
 	// the row is missing.
 	Resize(ctx context.Context, id string, newSize int64) (Volume, error)
 	// MarkReady transitions a provisioning volume into the ready state
-	// after the Docker volume has been materialized.
+	// after the Docker volume has been materialized. An attached volume stays
+	// attached. Returns ErrVolumeInvalid for a volume that a restore staged or
+	// replaced, or that is deleted: a deploy must not mount those.
 	MarkReady(ctx context.Context, id string) error
 	// Delete soft-deletes a volume. Returns ErrVolumeAttached when there
 	// is an active attachment.
@@ -122,4 +125,8 @@ type Store interface {
 	// ListAttachments returns every attachment for the supplied volume,
 	// ordered by sequence asc so the supersede arbitration is stable.
 	ListAttachments(ctx context.Context, volumeID string) ([]Attachment, error)
+}
+
+func notMountableError(v Volume) error {
+	return fmt.Errorf("%w: volume %s is %s", ErrVolumeInvalid, v.ID, v.Status)
 }

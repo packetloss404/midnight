@@ -206,10 +206,10 @@ func (s *MemoryStore) MarkReady(ctx context.Context, id string) error {
 	if !ok {
 		return ErrVolumeNotFound
 	}
-	if v.Status == StatusSoftDeleted || v.Status == StatusDeleted {
-		return nil
+	if !v.Status.mountable() {
+		return notMountableError(v)
 	}
-	if v.Status != StatusReady && v.Status != StatusAttached {
+	if v.Status != StatusAttached {
 		v.Status = StatusReady
 	}
 	v.UpdatedAt = s.now()
@@ -340,10 +340,8 @@ func (s *MemoryStore) ActivateAttachment(ctx context.Context, attachmentID strin
 	a.DetachedAt = time.Time{}
 	s.attachments[attachmentID] = a
 	v := s.volumes[a.VolumeID]
-	switch v.Status {
-	case StatusRestoreStaged, StatusRestoreRetained, StatusSoftDeleted, StatusDeleted:
-		// Attached volumes are mounted by the next deploy; these must not be.
-	default:
+	// Attached volumes are mounted by the next deploy; others must not be.
+	if v.Status.mountable() {
 		v.Status = StatusAttached
 		v.UpdatedAt = s.now()
 		s.volumes[a.VolumeID] = v

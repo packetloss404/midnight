@@ -48,6 +48,16 @@ const (
 	StatusDeleted Status = "deleted"
 )
 
+// mountable reports whether a deploy may mount a volume in this state.
+func (s Status) mountable() bool {
+	switch s {
+	case StatusRestoreStaged, StatusRestoreRetained, StatusSoftDeleted, StatusDeleted:
+		return false
+	default:
+		return true
+	}
+}
+
 // AttachmentStatus is the lifecycle classification for one row in
 // the volume_attachments table.
 type AttachmentStatus string

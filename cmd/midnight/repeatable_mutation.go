@@ -76,7 +76,7 @@ func sendRepeatableMutation[T any](
 			mutation.Settled()
 		}
 		outdated := false
-		if attempt.resumed && !resent && finishErr == nil {
+		if attempt.resumed && !resent {
 			if requestErr != nil {
 				_, refused := versionRefusal(requestErr)
 				outdated = refused && mutation.Repick != nil
@@ -88,7 +88,7 @@ func sendRepeatableMutation[T any](
 				outdated = err == nil && !holds
 			}
 		}
-		if outdated { // The key is cleared, so this sends a new request.
+		if outdated && finishErr == nil { // The key is cleared, so this sends a new request.
 			if mutation.Repick != nil {
 				if mutation.Path, mutation.Query, err = mutation.Repick(); err != nil {
 					fmt.Fprintf(stderr, "midnight %s: %s\n", mutation.Command, err)
@@ -103,10 +103,11 @@ func sendRepeatableMutation[T any](
 			}
 			writeMutationFailure(stderr, mutation.Command, requestErr, attempt.Key)
 		}
-		if finishErr != nil {
-			fmt.Fprintf(stderr, "midnight %s: %s\n", mutation.Command, finishErr)
+		warnUnclearedAttempt(stderr, mutation.Command, finishErr)
+		if outdated && requestErr == nil {
+			fmt.Fprintf(stderr, "midnight %s: this is the answer to an earlier request and no longer applies; nothing was changed\n", mutation.Command)
 		}
-		if requestErr != nil || finishErr != nil {
+		if requestErr != nil || outdated {
 			return result, raw, 1
 		}
 		return result, raw, 0
