@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -156,6 +157,10 @@ func (c *DockerCollector) CollectOnce(ctx context.Context) error {
 			continue
 		}
 		startedAt := c.now()
+		if last, ok := c.lastLogsRead(item.ID); ok && stoppedForAnHour(item) && startedAt.Sub(last) < settledLogsReread {
+			logsRead[item.ID] = last
+			continue
+		}
 		if err := c.collectLogs(ctx, item, scope); err != nil {
 			errs = append(errs, err)
 			if last, ok := c.lastLogsRead(item.ID); ok {
@@ -174,6 +179,32 @@ func (c *DockerCollector) CollectOnce(ctx context.Context) error {
 	c.logsRead = logsRead
 	c.mu.Unlock()
 	return errors.Join(errs...)
+}
+
+// settledLogsReread is how long a complete read of a stopped container's logs
+// counts. It has to stay below the hour that stoppedForAnHour proves, so that a
+// container that was restarted and stopped again is always read once more.
+const settledLogsReread = 45 * time.Minute
+
+// stoppedForAnHour reports whether the list of containers says so. A host keeps
+// stopped containers for days, and reading each one in every pass costs a query
+// and a Docker call. Docker words the status as "Exited (0) 3 hours ago" and
+// counts minutes up to an hour. Any other text means the logs are read.
+func stoppedForAnHour(item container.Summary) bool {
+	if item.State != container.StateExited {
+		return false
+	}
+	age, ok := strings.CutSuffix(item.Status, " ago")
+	if !ok {
+		return false
+	}
+	unit := age[strings.LastIndexByte(age, ' ')+1:]
+	switch strings.TrimSuffix(unit, "s") {
+	case "hour", "day", "week", "month", "year":
+		return true
+	default:
+		return false
+	}
 }
 
 // LogsReadSince reports whether a pass that began after stoppedAt read all of
@@ -195,7 +226,11 @@ type dockerLogLine struct {
 	stream  string
 	message string
 	index   int
+	open    bool // it does not end with a newline, at least not yet
 }
+
+// openLogLineWait is how long the collector waits for the end of a line.
+const openLogLineWait = time.Minute
 
 func (c *DockerCollector) collectLogs(ctx context.Context, item container.Summary, scope Scope) error {
 	sourceKey := "docker-log:" + item.ID
@@ -226,6 +261,21 @@ func (c *DockerCollector) collectLogs(ctx context.Context, item container.Summar
 		parseDockerLogStream(stdout.Bytes(), "stdout"),
 		parseDockerLogStream(stderr.Bytes(), "stderr")...,
 	)
+	// Docker writes a long line in chunks that share one timestamp. While the
+	// application has not ended the line, a checkpoint behind that timestamp
+	// would skip the rest. So the line is left for a later pass.
+	var waitFor time.Time
+	if item.State != container.StateExited && item.State != container.StateDead {
+		lines = slices.DeleteFunc(lines, func(line dockerLogLine) bool {
+			if !line.open || c.now().Sub(line.at) >= openLogLineWait {
+				return false
+			}
+			if waitFor.IsZero() || line.at.Before(waitFor) {
+				waitFor = line.at
+			}
+			return true
+		})
+	}
 	sort.SliceStable(lines, func(i, j int) bool {
 		if lines[i].at.Equal(lines[j].at) {
 			if lines[i].stream == lines[j].stream {
@@ -256,6 +306,11 @@ func (c *DockerCollector) collectLogs(ctx context.Context, item container.Summar
 		if err != nil {
 			return fmt.Errorf("persist Docker log for %s: %w", shortID(item.ID), err)
 		}
+	}
+	if !waitFor.IsZero() && !latest.Before(waitFor) {
+		// What the other stream wrote since is read again, and the source
+		// sequence keeps it from being stored twice.
+		latest = waitFor.Add(-time.Nanosecond)
 	}
 	if latest.After(since) {
 		// The checkpoint is an exclusive boundary. Docker accepts RFC3339Nano
@@ -352,7 +407,9 @@ func parseDockerLogStream(raw []byte, stream string) []dockerLogLine {
 	for line := range bytes.Lines(raw) {
 		text := strings.TrimSuffix(strings.TrimSuffix(string(line), "\n"), "\r")
 		at, message := splitDockerTimestamp(text)
-		out = append(out, dockerLogLine{at: at, stream: stream, message: message, index: len(out)})
+		out = append(out, dockerLogLine{
+			at: at, stream: stream, message: message, index: len(out), open: !bytes.HasSuffix(line, []byte("\n")),
+		})
 	}
 	return out
 }

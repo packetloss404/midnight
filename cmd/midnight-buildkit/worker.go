@@ -412,15 +412,16 @@ func processOneBuildJob(ctx context.Context, store queue.Store, workerID string,
 	execCtx, cancelExecution := context.WithTimeout(execCtx, executionTimeout)
 	err = executor.Execute(execCtx, job)
 	cancelExecution()
-	heartbeatErr := stopHeartbeat()
-	if err == nil && heartbeatErr != nil {
-		err = heartbeatErr
+	if heartbeatErr := stopHeartbeat(); heartbeatErr != nil {
+		// The canceled build could not record its result. Once the lease has
+		// expired, another attempt builds again, or finds the finished build.
+		return true, errors.Join(err, heartbeatErr)
 	}
 	if err != nil {
 		if failErr := store.Fail(ctx, job.ID, job.LeaseID, string(failurecodes.InternalError)); failErr != nil {
-			return true, errors.Join(err, heartbeatErr, failErr)
+			return true, errors.Join(err, failErr)
 		}
-		return true, errors.Join(err, heartbeatErr, notifyBuildJobTerminalized(ctx, executor, job))
+		return true, errors.Join(err, notifyBuildJobTerminalized(ctx, executor, job))
 	}
 	if err := store.Complete(ctx, job.ID, job.LeaseID); err != nil {
 		return true, err
@@ -1758,6 +1759,13 @@ func (e *buildJobExecutor) failOperation(ctx context.Context, id orailtypes.ID, 
 	var infrastructure interface{ IsVariableInfrastructureFailure() }
 	if errors.As(err, &infrastructure) {
 		detail = "variable resolution infrastructure is unavailable"
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		// The build is over, but its failure still has to be recorded.
+		detail = fmt.Sprintf("the build exceeded its time limit of %s: %s", e.cfg.ExecutionTimeout, detail)
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
 	}
 	reason := e.redactor.RedactText(stage + ": " + detail)
 	if _, ferr := e.operationStore.Fail(ctx, id, orailtypes.FailureCode(failurecodes.InternalError), reason); ferr != nil {

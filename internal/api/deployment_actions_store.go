@@ -192,6 +192,9 @@ func (s *PostgresDeploymentActionStore) commitImageReplayPreparedTx(
 	if err != nil {
 		return err
 	}
+	if err := refuseDeletedTargetTx(ctx, tx, source); err != nil {
+		return err
+	}
 	if request.ExpectedActiveID != "" && request.ExpectedActiveID != currentActive {
 		return ErrActiveDeploymentChanged
 	}
@@ -483,6 +486,13 @@ func (s *PostgresDeploymentActionStore) commitRuntimeActionPreparedTx(
 	target, _, err := loadReplaySource(ctx, tx, request.ServiceID, request.TargetID)
 	if err != nil {
 		return err
+	}
+	if request.Action == deploy.RuntimeActionRestart {
+		// Stop and remove stay possible. They are how a container that a
+		// deleted service left behind is cleaned up.
+		if err := refuseDeletedTargetTx(ctx, tx, target); err != nil {
+			return err
+		}
 	}
 	var pending bool
 	if err := tx.QueryRow(ctx, `
@@ -790,6 +800,28 @@ func loadReplaySource(ctx context.Context, tx *pg.Tx, serviceID, deploymentID st
 		return source, "", nil
 	}
 	return source, *active, nil
+}
+
+// refuseDeletedTargetTx keeps work from being started for a service that is
+// deleted, or whose environment or project is. Its deployments stay readable as
+// history, so the deployment alone does not tell. The row locks make a deletion
+// that is being committed either finish first or see what the caller adds.
+func refuseDeletedTargetTx(ctx context.Context, tx *pg.Tx, target DeploymentRecord) error {
+	for _, item := range []struct{ noun, query, id string }{
+		{"service", `SELECT deleted_at IS NOT NULL FROM services WHERE id=$1 FOR SHARE`, target.ServiceID},
+		{"environment", `SELECT deleted_at IS NOT NULL FROM environments WHERE id=$1 FOR SHARE`, target.EnvironmentID},
+		{"project", `SELECT deleted_at IS NOT NULL FROM projects WHERE id=$1 FOR SHARE`, target.ProjectID},
+	} {
+		var deleted bool
+		err := tx.QueryRow(ctx, item.query, item.id).Scan(&deleted)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("deployment action %s lookup: %w", item.noun, err)
+		}
+		if deleted || err != nil {
+			return fmt.Errorf("%w: the %s of this deployment is deleted", ErrDeploymentActionConflict, item.noun)
+		}
+	}
+	return nil
 }
 
 func loadDeploymentTx(ctx context.Context, tx *pg.Tx, id string) (DeploymentRecord, error) {

@@ -3,11 +3,17 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/midnight/midnight/internal/api"
+	"github.com/midnight/midnight/internal/build"
+	"github.com/midnight/midnight/internal/deploy"
 	"github.com/midnight/midnight/internal/queue"
+	"github.com/midnight/midnight/pkg/orailtypes"
 )
 
 type buildJobExecFunc func(context.Context, queue.Job) error
@@ -25,6 +31,7 @@ type buildLeaseStore struct {
 	failed      bool
 	completeErr error
 	failErr     error
+	lostLease   error
 }
 
 func (s *buildLeaseStore) Enqueue(context.Context, queue.EnqueueRequest) (queue.Job, error) {
@@ -45,7 +52,7 @@ func (s *buildLeaseStore) Heartbeat(context.Context, string, string, time.Time) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.heartbeats++
-	return nil
+	return s.lostLease
 }
 
 func (s *buildLeaseStore) Complete(context.Context, string, string) error {
@@ -129,6 +136,67 @@ func TestProcessOneBuildJobEnforcesExecutionTimeout(t *testing.T) {
 	defer store.mu.Unlock()
 	if !store.failed || store.completed {
 		t.Fatalf("queue outcome completed=%t failed=%t", store.completed, store.failed)
+	}
+}
+
+// The build cannot record a result once its lease is lost. The job has to stay
+// leased, so that another attempt builds again after the lease expired.
+func TestProcessOneBuildJobLeavesALostLeaseForTheNextAttempt(t *testing.T) {
+	store := &buildLeaseStore{
+		job:       queue.Job{ID: "job-3", LeaseID: "lease-3", Queue: queue.Build},
+		lostLease: errors.New("connection reset by peer"),
+	}
+	executor := buildJobExecFunc(func(ctx context.Context, _ queue.Job) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	_, err := processOneBuildJob(context.Background(), store, "worker-1", 30*time.Millisecond, time.Minute, time.Now().UTC(), executor)
+	if !errors.Is(err, store.lostLease) {
+		t.Fatalf("error = %v, want the lost lease", err)
+	}
+	if store.failed || store.completed {
+		t.Fatalf("queue outcome completed=%t failed=%t, want the job to stay leased", store.completed, store.failed)
+	}
+}
+
+// The time limit of a build also ends its context. The failure still has to be
+// recorded, or the deployment stays in "building" forever.
+func TestABuildThatExceedsItsTimeLimitIsRecorded(t *testing.T) {
+	ctx := context.Background()
+	operations, deployments := api.NewMemoryOperationStore(), api.NewMemoryDeploymentStore(nil)
+	if _, err := operations.Create(ctx, orailtypes.Operation{ID: "op_slow", Kind: "deploy", State: orailtypes.OperationRunning}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := deployments.CreateDeployment(ctx, api.DeploymentRecord{
+		ID: "dep_slow", ProjectID: "prj", ServiceID: "svc", EnvironmentID: "env", Action: deploy.ActionDeploySource, OperationID: "op_slow",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := deployments.MarkDeploymentBuilding(ctx, "dep_slow"); err != nil {
+		t.Fatal(err)
+	}
+	executor := &buildJobExecutor{
+		cfg:            workerConfig{ExecutionTimeout: 20 * time.Millisecond},
+		operationStore: operations, deploymentStore: deployments, redactor: build.NewRedactor(nil), stderr: io.Discard,
+	}
+	limited, cancel := context.WithTimeout(ctx, executor.cfg.ExecutionTimeout)
+	defer cancel()
+	<-limited.Done()
+	executor.failOperation(limited, "op_slow", errors.New("signal: killed"), "image build")
+
+	operation, err := operations.Get(ctx, "op_slow")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if operation.State != orailtypes.OperationFailed || !strings.Contains(operation.Reason, "time limit of 20ms") {
+		t.Fatalf("operation = %+v, want it failed because of the time limit", operation)
+	}
+	deployment, err := deployments.GetDeploymentByOperation(ctx, "op_slow")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deployment.State != deploy.DeploymentFailed {
+		t.Fatalf("deployment state = %s, want failed", deployment.State)
 	}
 }
 

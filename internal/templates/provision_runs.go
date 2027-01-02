@@ -253,5 +253,6 @@ func safeTemplateFailureReason(reason string) string {
 	if len(reason) > maxFailureReasonBytes {
 		reason = reason[:maxFailureReasonBytes]
 	}
-	return reason
+	// PostgreSQL stores neither NUL characters nor a character that was cut.
+	return strings.ToValidUTF8(strings.ReplaceAll(reason, "\x00", ""), "")
 }

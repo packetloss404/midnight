@@ -149,6 +149,8 @@ type DeploymentPublicRouteBindingResolver interface {
 	) (bool, error)
 }
 
+// OperationUpdater records the progress of an operation. Its errors wrap
+// ErrOperationClosed if the operation already has a result.
 type OperationUpdater interface {
 	Transition(ctx context.Context, id orailtypes.ID, state orailtypes.OperationState) (orailtypes.Operation, error)
 	Fail(ctx context.Context, id orailtypes.ID, code orailtypes.FailureCode, reason string) (orailtypes.Operation, error)
@@ -435,9 +437,12 @@ func (e Executor) Execute(ctx context.Context, job queue.Job) (ExecutionOutcome,
 	}
 	opID := orailtypes.ID(payload.OperationID)
 	if _, err := e.Operations.Transition(ctx, opID, orailtypes.OperationRunning); err != nil {
+		err = unrecorded(err)
 		out.FailureCode = failurecodes.OperationInvalidTransition
 		out.FailureReason = err.Error()
-		emit(DeployStepFailed, DeployStepStateFailed, out.FailureCode, out.FailureReason, nil)
+		if !errors.Is(err, ErrUnrecorded) {
+			emit(DeployStepFailed, DeployStepStateFailed, out.FailureCode, out.FailureReason, nil)
+		}
 		return out, err
 	}
 
@@ -486,6 +491,14 @@ func (e Executor) Execute(ctx context.Context, job queue.Job) (ExecutionOutcome,
 		out.FailureCode = code
 		out.FailureReason = reason
 		out.Plan, _ = PlanCandidateActivation(req)
+		_, opErr := e.Operations.Fail(ctx, opID, orailtypes.FailureCode(code), reason)
+		if opErr != nil {
+			if opErr = unrecorded(opErr); errors.Is(opErr, ErrUnrecorded) {
+				// The next attempt deploys again and takes over what is left of the
+				// candidate, so this is not the end of the deploy.
+				return out, errors.Join(cause, opErr)
+			}
+		}
 		if step != "" {
 			emit(step, DeployStepStateFailed, code, reason, route)
 		}
@@ -493,16 +506,25 @@ func (e Executor) Execute(ctx context.Context, job queue.Job) (ExecutionOutcome,
 		if strings.HasPrefix(payload.Request.SourceRef, "template://") && e.TemplateRuns != nil {
 			_ = e.TemplateRuns.MarkFailed(ctx, candidate.DeploymentID, code, reason)
 		}
-		if _, opErr := e.Operations.Fail(ctx, opID, orailtypes.FailureCode(code), reason); opErr != nil {
-			if cause != nil {
-				return out, errors.Join(cause, opErr)
-			}
-			return out, opErr
+		if opErr != nil {
+			return out, errors.Join(cause, opErr)
 		}
 		if cause != nil {
 			return out, cause
 		}
 		return out, errors.New(reason)
+	}
+	// succeed records the success of an activated deployment. If that fails, the
+	// next attempt only finishes the operation, see FinishPromoted.
+	succeed := func() (ExecutionOutcome, error) {
+		if _, err := e.Operations.Transition(ctx, opID, orailtypes.OperationSucceeded); err != nil {
+			if err = unrecorded(err); errors.Is(err, ErrUnrecorded) {
+				return out, err
+			}
+			return fail("", failurecodes.OperationInvalidTransition, err.Error(), err, nil)
+		}
+		out.Succeeded = true
+		return out, nil
 	}
 	cancelBeforePromotion := func(route *DeployRouteEvent) (ExecutionOutcome, error) {
 		reason := "deploy canceled at worker safe point before traffic promotion"
@@ -512,8 +534,14 @@ func (e Executor) Execute(ctx context.Context, job queue.Job) (ExecutionOutcome,
 		out.FailureCode = failurecodes.DeployCanceledBeforePromotion
 		out.FailureReason = reason
 		out.Plan, _ = PlanCandidateActivation(req)
+		_, err := e.Operations.Transition(ctx, opID, orailtypes.OperationCanceled)
+		if err != nil {
+			if err = unrecorded(err); errors.Is(err, ErrUnrecorded) {
+				return out, err
+			}
+		}
 		emit(DeployStepCanceled, DeployStepStateSucceeded, out.FailureCode, reason, route)
-		if _, err := e.Operations.Transition(ctx, opID, orailtypes.OperationCanceled); err != nil {
+		if err != nil {
 			out.FailureCode = failurecodes.OperationInvalidTransition
 			out.FailureReason = err.Error()
 			emit(DeployStepFailed, DeployStepStateFailed, out.FailureCode, out.FailureReason, route)
@@ -720,10 +748,9 @@ func (e Executor) Execute(ctx context.Context, job queue.Job) (ExecutionOutcome,
 			// previous cron deployment has no container to drain.
 			e.retirePrevious(ctx, sched, candidate, payload.PreviousActive, effectiveConfig.RuntimeKind, drainGrace, emit)
 		}
-		if _, err := e.Operations.Transition(ctx, opID, orailtypes.OperationSucceeded); err != nil {
-			return fail("", failurecodes.OperationInvalidTransition, err.Error(), err, nil)
+		if out, err := succeed(); err != nil {
+			return out, err
 		}
-		out.Succeeded = true
 		emit(DeployStepSucceeded, DeployStepStateSucceeded, "", "", nil)
 		return out, nil
 	}
@@ -1336,11 +1363,10 @@ func (e Executor) Execute(ctx context.Context, job queue.Job) (ExecutionOutcome,
 	if err != nil {
 		return fail("", failurecodes.InternalError, err.Error(), err, nil)
 	}
-	if _, err := e.Operations.Transition(ctx, opID, orailtypes.OperationSucceeded); err != nil {
-		return fail("", failurecodes.OperationInvalidTransition, err.Error(), err, nil)
-	}
 	out.Plan = plan
-	out.Succeeded = true
+	if out, err := succeed(); err != nil {
+		return out, err
+	}
 	emit(DeployStepSucceeded, DeployStepStateSucceeded, "", "", routeEvent)
 	return out, nil
 }

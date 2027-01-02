@@ -129,10 +129,7 @@ func runServiceDelete(args []string, stdout, stderr io.Writer) int {
 	_, requestErr := client.doJSONIfMatch(
 		http.MethodDelete, path, nil, attempt.Key, cliVersionETag(service.ResourceVersion), nil,
 	)
-	if finishErr := attempt.Finish(requestErr); finishErr != nil {
-		fmt.Fprintf(stderr, "midnight service delete: %s\n", finishErr)
-		return 1
-	}
+	warnUnclearedAttempt(stderr, "service delete", attempt.Finish(requestErr))
 	if mutationOutcomeUncertain(requestErr) {
 		writeMutationFailure(stderr, "service delete", requestErr, attempt.Key)
 		return 1

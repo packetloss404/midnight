@@ -132,16 +132,17 @@ const (
 	releaseEvidenceJSON                 = "artifacts/phase0/release-evidence.json"
 	releaseEvidenceIndexJSON            = "artifacts/phase0/release-evidence-index.json"
 	requiredReleaseCheckWorkflowCommand = "make release-check"
-	releaseArtifactUploadAction         = "actions/upload-artifact@v4"
+	releaseArtifactUploadAction         = "actions/upload-artifact@v4 or later"
 	releaseArtifactName                 = "phase0-release-evidence"
 	maxReleaseArtifactRetentionDays     = 14
 )
 
-// releaseArtifactUploadPattern accepts the v4 upload action by tag or, as
-// scripts/ci/check-action-pins.sh requires, pinned to a commit SHA whose
-// version comment names a v4 release.
+// releaseArtifactUploadPattern accepts the upload action from v4 on, by tag or,
+// as scripts/ci/check-action-pins.sh requires, pinned to a commit SHA whose
+// version comment names such a release. GitHub no longer runs v3 and older.
+// Later versions are not listed, so that an update does not fail here.
 var releaseArtifactUploadPattern = regexp.MustCompile(
-	`(?m)^\s*(?:-\s*)?uses:\s*actions/upload-artifact@(?:v4|[0-9a-f]{40}\s+#\s*v4(?:\.\d+){0,2})\s*$`)
+	`(?m)^\s*(?:-\s*)?uses:\s*actions/upload-artifact@(?:[0-9a-f]{40}\s+#\s*)?v(?:[4-9]|[1-9]\d+)(?:\.\d+){0,2}\s*$`)
 
 var requiredAutomationNames = []string{
 	"lint",

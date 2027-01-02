@@ -133,6 +133,11 @@ type OneOffRequest struct {
 	// Deadline is derived from the durable first-start timestamp. Retries use
 	// the same absolute deadline rather than granting a fresh timeout window.
 	Deadline time.Time
+	// ConfirmStart, when set, is called once the container exists and before it
+	// is started. An error leaves the container unstarted and is returned. A
+	// stop that is recorded before StopOneOff is called therefore either finds
+	// the container or keeps it from starting, whichever process runs it.
+	ConfirmStart func(context.Context) error
 }
 
 // OneOffResult is terminal evidence from a one-off workload. ContainerName
@@ -149,8 +154,8 @@ type OneOffResult struct {
 // OneOffStop is the evidence that one attempt of a one-off workload no longer
 // runs.
 type OneOffStop struct {
-	// ContainerName and ContainerID are empty when the attempt never got as far
-	// as creating a container.
+	// ContainerName and ContainerID are empty when the attempt never started a
+	// container.
 	ContainerName string
 	ContainerID   string
 	// ExitCode is nil when the container never ran or is gone.

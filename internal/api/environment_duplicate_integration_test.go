@@ -101,7 +101,8 @@ func TestEnvironmentDuplicatePersistsReplayAndRollsBack(t *testing.T) {
 	if _, err := pool1.Exec(ctx,
 		`INSERT INTO volumes (
 			id, project_id, environment_id, service_id, name, status
-		 ) VALUES ('vol_duplicate_proof',$1,$2,$3,'data','ready')`,
+		 ) VALUES ('vol_duplicate_proof',$1,$2,$3,'data','ready'),
+		          ('vol_duplicate_deleted',$1,$2,$3,'old','soft_deleted')`,
 		project.ID, source.ID, service.ID,
 	); err != nil {
 		t.Fatalf("seed volume: %v", err)

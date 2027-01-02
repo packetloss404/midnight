@@ -46,7 +46,9 @@ The run is then recorded as `failed` with the code `CRON_RUN_STOPPED`, and it
 is not tried again. A run that ended by itself just before the stop keeps its
 own result.
 
-Nothing new starts while an action is being applied.
+Nothing new starts while an action is being applied. If the worker is
+interrupted during a stop, the next attempt still records the run as stopped. A
+second worker that follows the same run leaves its result to the stop.
 
 ## When the container cannot be stopped
 

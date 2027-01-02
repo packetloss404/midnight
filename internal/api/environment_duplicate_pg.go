@@ -449,7 +449,7 @@ func loadEnvironmentDuplicateOmissions(ctx context.Context, tx *pg.Tx, sourceID 
 		reason   string
 	}{
 		{"domains", `SELECT count(*) FROM domains WHERE environment_id=$1`, "domain names and route publication are not cloned; create them explicitly in the target environment"},
-		{"volumes", `SELECT count(*) FROM volumes WHERE environment_id=$1 AND deleted_at IS NULL`, "persistent data is never cloned implicitly; provision or restore a target volume explicitly"},
+		{"volumes", `SELECT count(*) FROM volumes WHERE environment_id=$1 AND status NOT IN ('soft_deleted','deleted')`, "persistent data is never cloned implicitly; provision or restore a target volume explicitly"},
 		{"deployments", `SELECT count(*) FROM deployments WHERE environment_id=$1`, "deployment history and running instances remain bound to the source environment"},
 	}
 	out := make([]EnvironmentDuplicateOmission, 0, len(queries))

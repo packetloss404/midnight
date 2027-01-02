@@ -69,6 +69,10 @@ func (f *fakeVolumeLeases) DetachDeployment(_ context.Context, deploymentID, ins
 	return nil
 }
 
+type failingVolumeLeases struct{ err error }
+
+func (f *failingVolumeLeases) DetachDeployment(context.Context, string, string) error { return f.err }
+
 func TestContainerCleanerRemovesOnlyWhatNothingNeeds(t *testing.T) {
 	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
 	old := now.Add(-30 * 24 * time.Hour)
@@ -124,7 +128,7 @@ func TestContainerCleanerRemovesOnlyWhatNothingNeeds(t *testing.T) {
 	}; !reflect.DeepEqual(store.marks, want) {
 		t.Fatalf("instance marks = %v, want %v", store.marks, want)
 	}
-	// Only application containers mount volumes, and only gone ones let go.
+	// Only application containers mount volumes.
 	if want := []string{"dep-expired/inst-expired", "dep-deleted-service/inst-deleted-service"}; !reflect.DeepEqual([]string(*leases), want) {
 		t.Fatalf("released the volumes of %v, want %v", *leases, want)
 	}
@@ -159,8 +163,36 @@ func TestContainerCleanerContinuesAfterAFailedRemoval(t *testing.T) {
 			t.Fatal("a container that is still there was recorded as removed")
 		}
 	}
-	if want := []string{"dep-fine/r0"}; !reflect.DeepEqual([]string(*leases), want) {
+	if want := []string{"dep-stuck/r0", "dep-fine/r0"}; !reflect.DeepEqual([]string(*leases), want) {
 		t.Fatalf("released the volumes of %v, want %v", *leases, want)
+	}
+}
+
+// A removed container is not listed again, so nothing would repeat a release
+// that failed after the removal.
+func TestContainerCleanerReleasesVolumesBeforeTheContainerGoes(t *testing.T) {
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-48 * time.Hour)
+	host := &fakeCleanupHost{
+		containers: []runtime.ManagedContainer{{ContainerID: "app", DeploymentID: "dep-app", InstanceID: "r0", Stopped: true, CreatedAt: old}},
+		stoppedAt:  map[string]time.Time{"app": old},
+	}
+	store := &fakeCleanupStore{finished: map[string]FinishedContainer{"app": {}}}
+	leases := &failingVolumeLeases{err: errors.New("database is unavailable")}
+	cleaner := &ContainerCleaner{
+		Runtime: host, Store: store, Logs: fakeLogEvidence{"app": true}, Volumes: leases,
+		Retention: time.Hour, Now: func() time.Time { return now },
+	}
+	result, err := cleaner.RunOnce(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "database is unavailable") {
+		t.Fatalf("error = %v, want the failed release", err)
+	}
+	if result.Removed != 0 || len(host.removed) != 0 {
+		t.Fatalf("removed %v although its volumes are still taken", host.removed)
+	}
+	leases.err = nil
+	if result, err = cleaner.RunOnce(context.Background()); err != nil || result.Removed != 1 {
+		t.Fatalf("next pass = %+v, %v, want one removal", result, err)
 	}
 }
 

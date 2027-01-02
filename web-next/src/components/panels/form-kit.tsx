@@ -1,6 +1,6 @@
 // Small form primitives shared by create, GitHub, and settings surfaces.
 
-import type { InputHTMLAttributes, ReactNode } from "react";
+import { forwardRef, type InputHTMLAttributes, type ReactNode } from "react";
 import clsx from "clsx";
 import { presentError } from "@/lib/errorPresentation";
 
@@ -28,18 +28,21 @@ export function Field({
   );
 }
 
-export function TextInput({ className, ...rest }: InputHTMLAttributes<HTMLInputElement>) {
-  return (
-    <input
-      {...rest}
-      className={clsx(
-        "w-full rounded-[var(--r-sm)] border border-line bg-surface px-3 py-2 text-sm text-text",
-        "placeholder:text-subtle focus:border-accent focus:outline-none disabled:opacity-60",
-        className,
-      )}
-    />
-  );
-}
+export const TextInput = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(
+  function TextInput({ className, ...rest }, ref) {
+    return (
+      <input
+        {...rest}
+        ref={ref}
+        className={clsx(
+          "w-full rounded-[var(--r-sm)] border border-line bg-surface px-3 py-2 text-sm text-text",
+          "placeholder:text-subtle focus:border-accent focus:outline-none disabled:opacity-60",
+          className,
+        )}
+      />
+    );
+  },
+);
 
 export function Button({
   children,

@@ -220,10 +220,7 @@ func runMonitorDeliveryRetry(args []string, stdout, stderr io.Writer) int {
 		attempt.Key,
 		&delivery,
 	)
-	if finishErr := attempt.Finish(err); finishErr != nil {
-		fmt.Fprintf(stderr, "midnight monitor delivery retry: %s\n", finishErr)
-		return 1
-	}
+	warnUnclearedAttempt(stderr, "monitor delivery retry", attempt.Finish(err))
 	if err != nil {
 		writeMutationFailure(stderr, "monitor delivery retry", err, attempt.Key)
 		return 1

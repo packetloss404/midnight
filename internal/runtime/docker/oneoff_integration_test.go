@@ -151,6 +151,22 @@ func TestStopOneOffAgainstDocker(t *testing.T) {
 			}
 		}
 	})
+	// A stop between create and start leaves nothing that could be started.
+	request.ConfirmStart = func(context.Context) error {
+		stop, err := adapter.StopOneOff(ctx, request, time.Second)
+		if err != nil || stop != (runtime.OneOffStop{}) {
+			t.Errorf("stop of a created container = %+v, %v", stop, err)
+		}
+		return nil
+	}
+	if _, err := adapter.RunOneOff(ctx, request); err == nil {
+		t.Fatal("a container was started after its stop")
+	}
+	if _, err := engine.ContainerInspect(ctx, name); !isNotFound(err) {
+		t.Fatalf("inspect after the stop = %v, want no container", err)
+	}
+	request.ConfirmStart = nil
+
 	observed, loseObserver := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {

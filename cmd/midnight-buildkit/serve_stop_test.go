@@ -16,14 +16,14 @@ import (
 	"github.com/midnight/midnight/internal/build"
 )
 
-// fakeBuildkitd writes an executable stand-in for buildkitd. It records its
-// PID and whether it saw SIGTERM, then runs body. Like the real buildkitd it
-// ignores its flags.
+// fakeBuildkitd writes an executable stand-in for buildkitd that runs body. Like
+// the real buildkitd it ignores its flags. The body calls ready, which records
+// its PID, once its signal trap is set: a signal before that just kills it.
 func fakeBuildkitd(t *testing.T, body string) (path, dir string) {
 	t.Helper()
 	dir = t.TempDir()
 	path = filepath.Join(dir, "buildkitd")
-	script := "#!/bin/sh\necho $$ > " + filepath.Join(dir, "pid") + "\n" + body + "\n"
+	script := "#!/bin/sh\nready() { echo $$ > " + filepath.Join(dir, "pid") + "; }\n" + body + "\n"
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -33,6 +33,7 @@ func fakeBuildkitd(t *testing.T, body string) (path, dir string) {
 // Real buildkitd exits 1 after a clean SIGTERM shutdown ("got 1
 // SIGTERM/SIGINTs, forcing shutdown").
 const buildkitdLike = `trap 'touch "$(dirname "$0")/got-term"; exit 1' TERM
+ready
 while :; do sleep 0.05; done`
 
 func startFake(t *testing.T, path string) *exec.Cmd {
@@ -55,7 +56,7 @@ func waitForPID(t *testing.T, dir string) int {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatal("fake buildkitd never wrote its PID")
+	t.Fatal("fake buildkitd never became ready")
 	return 0
 }
 
@@ -95,6 +96,7 @@ func TestSuperviseBuildkitdTreatsSystemdStopAsClean(t *testing.T) {
 
 func TestSuperviseBuildkitdKillsAfterStopGrace(t *testing.T) {
 	path, dir := fakeBuildkitd(t, `trap '' TERM
+ready
 while :; do sleep 0.05; done`)
 	cmd := startFake(t, path)
 	waitForPID(t, dir)
@@ -108,9 +110,8 @@ while :; do sleep 0.05; done`)
 }
 
 func TestSuperviseBuildkitdReportsCrash(t *testing.T) {
-	path, dir := fakeBuildkitd(t, `exit 3`)
+	path, _ := fakeBuildkitd(t, `exit 3`)
 	cmd := startFake(t, path)
-	_ = dir
 
 	err := superviseBuildkitd(context.Background(), cmd, time.Second)
 	if err == nil || !strings.Contains(err.Error(), "exit status 3") {

@@ -120,13 +120,13 @@ func beginPendingMutationAttempt(
 		return mutationAttempt{}, err
 	}
 	dir := filepath.Dir(recordPath)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return mutationAttempt{}, fmt.Errorf("create mutation journal: %w", err)
+	if err := makeMutationJournalDir(dir); err != nil {
+		return mutationAttempt{}, err
 	}
 	if key, err := readPendingMutationKey(recordPath); err == nil {
 		return mutationAttempt{Key: key, recordPath: recordPath, resumed: true}, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return mutationAttempt{}, err
+		return mutationAttempt{}, journalUnavailable(err)
 	}
 
 	key, err := randomMutationIdempotencyKey(operation)
@@ -135,7 +135,7 @@ func beginPendingMutationAttempt(
 	}
 	created, err := installPendingMutationKey(dir, recordPath, key)
 	if err != nil {
-		return mutationAttempt{}, err
+		return mutationAttempt{}, journalUnavailable(err)
 	}
 	if !created {
 		key, err = readPendingMutationKey(recordPath)
@@ -199,14 +199,30 @@ func pendingMutationRecordPath(token, operation, method, path string, body any) 
 
 // Finish clears a pending-attempt record only after a definite server outcome.
 // An uncertain transport outcome deliberately retains the key for replay.
+//
+// Another process may have cleared this attempt already and recorded the next
+// one under the same name. That record is not this attempt's to clear.
 func (attempt mutationAttempt) Finish(requestErr error) error {
 	if attempt.recordPath == "" || mutationOutcomeUncertain(requestErr) {
+		return nil
+	}
+	if kept, err := readPendingMutationKey(attempt.recordPath); err == nil && kept != attempt.Key {
 		return nil
 	}
 	if err := os.Remove(attempt.recordPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("clear completed mutation attempt: %w", err)
 	}
 	return nil
+}
+
+// warnUnclearedAttempt reports that Finish failed. The server has answered by
+// then, so this changes neither the result of the command nor its exit code.
+func warnUnclearedAttempt(w io.Writer, command string, finishErr error) {
+	if finishErr == nil {
+		return
+	}
+	fmt.Fprintf(w, "midnight %s: warning: the server has answered, but the retry record of this request could not be removed: %s; "+
+		"delete that file, or the next identical command may only repeat this answer\n", command, finishErr)
 }
 
 func mutationOutcomeUncertain(err error) bool {
@@ -246,9 +262,23 @@ func mutationJournalDir() (string, error) {
 	}
 	cacheDir, err := os.UserCacheDir()
 	if err != nil {
-		return "", fmt.Errorf("resolve user cache directory: %w", err)
+		return "", journalUnavailable(err)
 	}
 	return filepath.Join(cacheDir, "midnight", "pending-mutations"), nil
+}
+
+func makeMutationJournalDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return journalUnavailable(err)
+	}
+	return nil
+}
+
+// journalUnavailable says how to go on where the user has no home directory, as
+// in a container, or may not write to it.
+func journalUnavailable(err error) error {
+	return fmt.Errorf("the CLI cannot keep its retry record: %w; set %s to a directory that you can write to, "+
+		"or use --idempotency-key where the command has it", err, mutationJournalDirEnv)
 }
 
 func readPendingMutationKey(path string) (string, error) {

@@ -306,6 +306,7 @@ func (s *PostgresOperationStore) Fail(ctx context.Context, id orailtypes.ID, cod
 	if err := ctx.Err(); err != nil {
 		return orailtypes.Operation{}, err
 	}
+	reason = storableText(reason)
 	var op orailtypes.Operation
 	err := s.Pool.WithTxOpts(ctx, pgx.TxOptions{}, func(tx *pg.Tx) error {
 		var current string
@@ -359,6 +360,7 @@ func (s *PostgresOperationStore) AppendEvent(ctx context.Context, event Operatio
 	if event.OperationID == "" {
 		return OperationEvent{}, ErrOperationNotFound
 	}
+	event.Message = storableText(event.Message)
 	now := s.Now()
 	if event.CreatedAt.IsZero() {
 		event.CreatedAt = now

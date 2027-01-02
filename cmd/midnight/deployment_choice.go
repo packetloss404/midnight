@@ -102,11 +102,14 @@ func (a deploymentAction) writeChoice(explicitKey string, choice deploymentChoic
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("create mutation journal: %w", err)
+	if err := makeMutationJournalDir(filepath.Dir(path)); err != nil {
+		return err
 	}
 	// The key is recorded after this, so an incomplete file is never used.
-	return os.WriteFile(path, data, 0o600)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return journalUnavailable(err)
+	}
+	return nil
 }
 
 // forgetChoice removes the choice of a request whose outcome is known.

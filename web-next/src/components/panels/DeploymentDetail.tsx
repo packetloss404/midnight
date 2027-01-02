@@ -313,7 +313,7 @@ function ActionsMenu({
       enabled: caps.canRemove,
       onClick: () => onAction("remove"),
       danger: true,
-      reason: "Only an inactive non-removed deployment can be removed",
+      reason: "Only a stopped or replaced deployment can be removed",
     },
     {
       label: "Cancel",

@@ -132,10 +132,7 @@ func runTemplateDeploy(args []string, stdout, stderr io.Writer) int {
 	}
 	var response cliTemplateDeployResponse
 	raw, err := client.doJSON(http.MethodPost, path, body, attempt.Key, &response)
-	if finishErr := attempt.Finish(err); finishErr != nil {
-		fmt.Fprintf(stderr, "midnight template deploy: %s\n", finishErr)
-		return 1
-	}
+	warnUnclearedAttempt(stderr, "template deploy", attempt.Finish(err))
 	if err != nil {
 		writeMutationFailure(stderr, "template deploy", err, attempt.Key)
 		return 1

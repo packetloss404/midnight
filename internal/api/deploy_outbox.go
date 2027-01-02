@@ -570,6 +570,7 @@ func (s *PostgresDeployOutbox) recordDeliveryFailure(ctx context.Context, claim 
 }
 
 func appendOperationEventTx(ctx context.Context, tx *pg.Tx, operationID orailtypes.ID, state orailtypes.OperationState, message string, now time.Time) error {
+	message = storableText(message)
 	var locked string
 	if err := tx.QueryRow(ctx, `SELECT id FROM operations WHERE id = $1 FOR UPDATE`, string(operationID)).Scan(&locked); err != nil {
 		return fmt.Errorf("deploy outbox operation lock: %w", err)
@@ -607,9 +608,13 @@ func boundedOutboxError(err error) string {
 	if len(message) > 512 {
 		message = message[:512]
 	}
-	// PostgreSQL rejects NUL characters and invalid UTF-8, which the cut above
-	// can leave at the end.
-	return strings.ToValidUTF8(strings.ReplaceAll(message, "\x00", ""), "")
+	return storableText(message)
+}
+
+// storableText removes what PostgreSQL does not store in a text column: NUL
+// characters and invalid UTF-8, for example a character that was cut in half.
+func storableText(value string) string {
+	return strings.ToValidUTF8(strings.ReplaceAll(value, "\x00", ""), "")
 }
 
 func randomOutboxID(prefix string) string {

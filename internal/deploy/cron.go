@@ -470,7 +470,11 @@ func (e *CronExecutor) attempt(ctx context.Context, seed CronOccurrence) error {
 	if remaining <= 0 {
 		remaining = time.Nanosecond
 	}
-	result, err := e.Runner.RunOneOff(ctx, runtime.OneOffRequest{WorkloadKind: "cron", ScheduleRequest: runtime.ScheduleRequest{DeploymentID: run.DeploymentID, InstanceID: run.ID, ProjectID: run.ProjectID, ServiceID: run.ServiceID, EnvironmentID: run.EnvironmentID, Image: run.Image, StartCommand: cfg.StartCommand, Env: values, RestartPolicy: "no", RestartMaxRetries: 0, CPULimitMillicores: cfg.CPULimitMillicores, MemoryLimitBytes: serviceconfig.MemoryLimitBytes(cfg)}, Command: cfg.StartCommand, SpecSHA256: spec, Timeout: remaining, Deadline: deadline})
+	result, err := e.Runner.RunOneOff(ctx, runtime.OneOffRequest{WorkloadKind: "cron", ScheduleRequest: runtime.ScheduleRequest{DeploymentID: run.DeploymentID, InstanceID: run.ID, ProjectID: run.ProjectID, ServiceID: run.ServiceID, EnvironmentID: run.EnvironmentID, Image: run.Image, StartCommand: cfg.StartCommand, Env: values, RestartPolicy: "no", RestartMaxRetries: 0, CPULimitMillicores: cfg.CPULimitMillicores, MemoryLimitBytes: serviceconfig.MemoryLimitBytes(cfg)}, Command: cfg.StartCommand, SpecSHA256: spec, Timeout: remaining, Deadline: deadline,
+		ConfirmStart: func(ctx context.Context) error { return e.Store.confirmStart(ctx, *run) }})
+	if errors.Is(err, errCronRunStopping) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -510,6 +514,12 @@ func (s *PostgresCronStore) claim(ctx context.Context, seed CronOccurrence, now 
 		if run.State != CronRunPending && run.State != CronRunRetryWait && run.State != CronRunRunning {
 			return nil
 		}
+		if run.stopping() {
+			// The gate is not held, so the action that marked it is over.
+			if err := s.clearStopping(ctx, tx, id); err != nil {
+				return err
+			}
+		}
 		if run.State != CronRunRunning {
 			if gate == cronGateClosed {
 				return cancelCronRun(ctx, tx, id, runtime.OneOffStop{}, now)
@@ -536,6 +546,9 @@ func (s *PostgresCronStore) finish(ctx context.Context, run CronOccurrence, resu
 		}
 		if current.State == CronRunSucceeded || current.State == CronRunFailed {
 			return nil
+		}
+		if current.stopping() && !run.stopping() {
+			return nil // The action that stops the run records how it ended.
 		}
 		state := CronRunSucceeded
 		var retryAt any = nil

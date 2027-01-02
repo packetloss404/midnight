@@ -112,10 +112,21 @@ type RuntimeActionVolumes interface {
 	HoldForRestart(ctx context.Context, deploymentID string) error
 }
 
-// ErrActionUnrecorded means that an attempt ended without a recorded result,
-// for example because the worker lost its lease. The action is still running, and
-// its job must stay open so that another attempt can finish it.
-var ErrActionUnrecorded = errors.New("the result of the runtime action is not recorded")
+// ErrUnrecorded means that an attempt ended without a recorded result, for
+// example because the worker lost its lease. The deploy or the action is still
+// running, and its job must stay open so that another attempt can finish it.
+var ErrUnrecorded = errors.New("the result is not recorded")
+
+// ErrOperationClosed is the error of an OperationUpdater whose operation already
+// has a result. Every other error leaves open whether the result was recorded.
+var ErrOperationClosed = errors.New("the operation already has a result")
+
+func unrecorded(err error) error {
+	if errors.Is(err, ErrOperationClosed) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrUnrecorded, err)
+}
 
 type ActionExecutor struct {
 	Store     RuntimeActionStore
@@ -419,7 +430,7 @@ func (e ActionExecutor) fail(ctx context.Context, out ExecutionOutcome, actionID
 	out.FailureCode, out.FailureReason = code, cause.Error()
 	if err := e.Store.FailRuntimeAction(ctx, actionID, code, cause.Error()); err != nil {
 		// The operation stays open as well, or the next attempt cannot run.
-		return out, errors.Join(cause, fmt.Errorf("%w: %w", ErrActionUnrecorded, err))
+		return out, errors.Join(cause, fmt.Errorf("%w: %w", ErrUnrecorded, err))
 	}
 	_, _ = e.Operations.Fail(ctx, orailtypes.ID(out.OperationID), orailtypes.FailureCode(code), cause.Error())
 	return out, cause

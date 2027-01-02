@@ -29,8 +29,9 @@ type actionServer struct {
 	targets     []string // of the effects, as "action deployment"
 	next        string   // state of the next operation; empty is SUCCEEDED
 	dropReply   bool
-	loseRequest bool // drop the connection before the request takes effect
-	hideState   bool // refuse to report an operation
+	loseRequest bool   // drop the connection before the request takes effect
+	hideState   bool   // refuse to report an operation
+	onAnswer    func() // called before an action is answered
 }
 
 func startActionServer(t *testing.T) *actionServer {
@@ -112,6 +113,9 @@ func (s *actionServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer = fmt.Sprintf(`{"operation":{"id":%q,"state":"QUEUED"},"deployment":{"id":%q},"created":true}`, operation, target)
 		s.stored[key] = answer
 	}
+	if s.onAnswer != nil {
+		s.onAnswer()
+	}
 	if s.dropReply {
 		s.dropReply = false
 		dropConnection(w)
@@ -145,6 +149,9 @@ func (s *actionServer) setLocked(id, state string) {
 	for index := range s.deployments {
 		if s.deployments[index].ID == id {
 			s.deployments[index].RuntimeState = state
+			if state == "removed" {
+				s.deployments[index].Active, s.deployments[index].Status = false, "SUPERSEDED"
+			}
 		}
 	}
 }
@@ -493,6 +500,47 @@ func TestDeleteAfterALostReply(t *testing.T) {
 		}
 		if code, stdout, stderr := runCLICommandTest(t, runEnvironmentDelete, "", CLIOptions{Yes: true}, "res_1"); code != 0 {
 			t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+		}
+	})
+}
+
+// Once a deployment is removed, nothing is active any more. The same command has
+// to find it again to learn that the first one worked.
+func TestRemoveAfterALostReply(t *testing.T) {
+	remove := func(args ...string) (int, string, string) {
+		var stdout, stderr bytes.Buffer
+		code := runRuntimeAction("remove", args, &stdout, &stderr)
+		return code, stdout.String(), stderr.String()
+	}
+	for _, withKey := range []bool{false, true} {
+		t.Run(fmt.Sprintf("suggested key=%t", withKey), func(t *testing.T) {
+			server := startActionServer(t)
+			server.change(func() { server.dropReply = true })
+			code, _, stderr := remove()
+			if code != 1 || !strings.Contains(stderr, "outcome is unknown") {
+				t.Fatalf("lost reply: exit=%d stderr=%q", code, stderr)
+			}
+			var args []string
+			if withKey {
+				args = []string{"--idempotency-key", regexp.MustCompile(`--idempotency-key (\S+)`).FindStringSubmatch(stderr)[1]}
+			}
+			if code, stdout, stderr := remove(args...); code != 0 || !strings.Contains(stdout, "op_1") {
+				t.Fatalf("retry: exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+			}
+			if got := server.seenTargets(); got != "remove dpl_2" {
+				t.Fatalf("effects = %q, want one removal", got)
+			}
+			// The retry settled the attempt. There is nothing left to remove.
+			if code, _, stderr := remove(); code != 1 || !strings.Contains(stderr, "no active deployment") {
+				t.Fatalf("third run: exit=%d stderr=%q", code, stderr)
+			}
+		})
+	}
+	t.Run("never requested", func(t *testing.T) {
+		server := startActionServer(t)
+		server.change(func() { server.setLocked("dpl_2", "removed") }) // by someone else
+		if code, _, stderr := remove(); code != 1 || !strings.Contains(stderr, "no active deployment") || server.seenTargets() != "" {
+			t.Fatalf("exit=%d effects=%q stderr=%q", code, server.seenTargets(), stderr)
 		}
 	})
 }

@@ -14,14 +14,19 @@ import (
 	"github.com/midnight/midnight/pkg/orailtypes"
 )
 
-// runtimeActionHasNoWork holds for an action "a" whose work is neither
-// waiting to be queued, queued nor leased. The outbox row and the job change in
-// one transaction, so there is no gap between them.
-const runtimeActionHasNoWork = `
+// operationHasNoWork holds for the operation "o" if its work is neither waiting
+// to be queued, queued nor leased. An outbox row and its job change in one
+// transaction, so there is no gap between them. $1 is the current time: a row
+// whose last delivery ran out of time is never delivered.
+const operationHasNoWork = `
 	NOT EXISTS (SELECT 1 FROM staged_work_outbox w
-	             WHERE w.operation_id=a.operation_id AND w.state IN ('pending','delivering'))
+	             WHERE w.operation_id=o.id AND (w.state='pending'
+	                OR (w.state='delivering' AND (w.attempt<w.max_attempts OR w.lease_expires_at>=$1))))
+	AND NOT EXISTS (SELECT 1 FROM deploy_intake_outbox w
+	                 WHERE w.operation_id=o.id AND (w.state='pending'
+	                    OR (w.state='delivering' AND (w.attempt<w.max_attempts OR w.lease_expires_at>=$1))))
 	AND NOT EXISTS (SELECT 1 FROM jobs j
-	                 WHERE j.parent_operation_id=a.operation_id AND j.state IN ('pending','leased'))`
+	                 WHERE (j.parent_operation_id=o.id OR j.operation_id=o.id) AND j.state IN ('pending','leased'))`
 
 // SettleRuntimeActions closes stop, restart and remove actions that nothing
 // will finish any more, and the operations of finished ones. It returns how many
@@ -46,7 +51,7 @@ func (s *PostgresDeploymentActionStore) SettleRuntimeActions(ctx context.Context
 			           ELSE COALESCE(NULLIF(o.reason,''),'the action ended without a result; request it again') END,
 			       completed_at=$1,updated_at=$1,resource_version=a.resource_version+1
 			  FROM operations o
-			 WHERE o.id=a.operation_id AND a.state IN ('queued','running') AND `+runtimeActionHasNoWork+`
+			 WHERE o.id=a.operation_id AND a.state IN ('queued','running') AND `+operationHasNoWork+`
 			RETURNING a.operation_id`,
 			now, string(failurecodes.DeployCanceledBeforePromotion), string(failurecodes.InternalError))
 		if err != nil {
@@ -68,31 +73,37 @@ func (s *PostgresDeploymentActionStore) SettleRuntimeActions(ctx context.Context
 			       finished_at=$1,updated_at=$1,resource_version=o.resource_version+1
 			  FROM deployment_runtime_actions a
 			 WHERE a.operation_id=o.id AND o.state IN ('QUEUED','RUNNING')
-			   AND a.state IN ('succeeded','failed','canceled') AND `+runtimeActionHasNoWork+`
+			   AND a.state IN ('succeeded','failed','canceled') AND `+operationHasNoWork+`
 			RETURNING o.id,o.state,COALESCE(o.reason,'') AS reason`, now)
 		if err != nil {
 			return fmt.Errorf("close operations of finished runtime actions: %w", err)
 		}
-		type closedOperation struct{ ID, State, Reason string }
-		operations, err := pgx.CollectRows(rows, pgx.RowToStructByPos[closedOperation])
-		if err != nil {
-			return fmt.Errorf("close operations of finished runtime actions: %w", err)
-		}
-		for _, operation := range operations {
-			settled[operation.ID] = true
-			message := "runtime action closed: " + operation.State
-			if operation.Reason != "" {
-				message += ": " + operation.Reason
-			}
-			if err := appendOperationEventTx(ctx, tx, orailtypes.ID(operation.ID),
-				orailtypes.OperationState(operation.State), message, now); err != nil {
-				return err
-			}
-		}
-		return nil
+		return recordClosedOperationsTx(ctx, tx, rows, "runtime action", now, settled)
 	})
 	if err != nil {
 		return 0, err
 	}
 	return len(settled), nil
+}
+
+// recordClosedOperationsTx adds the last event of each operation in rows, which
+// hold its id, state and reason, and its id to settled.
+func recordClosedOperationsTx(ctx context.Context, tx *pg.Tx, rows pgx.Rows, kind string, now time.Time, settled map[string]bool) error {
+	type closedOperation struct{ ID, State, Reason string }
+	operations, err := pgx.CollectRows(rows, pgx.RowToStructByPos[closedOperation])
+	if err != nil {
+		return fmt.Errorf("close operations of finished %ss: %w", kind, err)
+	}
+	for _, operation := range operations {
+		settled[operation.ID] = true
+		message := kind + " closed: " + operation.State
+		if operation.Reason != "" {
+			message += ": " + operation.Reason
+		}
+		if err := appendOperationEventTx(ctx, tx, orailtypes.ID(operation.ID),
+			orailtypes.OperationState(operation.State), message, now); err != nil {
+			return err
+		}
+	}
+	return nil
 }
